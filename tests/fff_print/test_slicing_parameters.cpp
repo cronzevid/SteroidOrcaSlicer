@@ -1,8 +1,14 @@
 #include <catch2/catch_all.hpp>
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <catch2/matchers/catch_matchers.hpp>
+#include <catch2/matchers/catch_matchers_floating_point.hpp>
 
 #include <string>
 #include <vector>
 
+#include "libslic3r/Config.hpp"
+#include "libslic3r/PrintBase.hpp"
 #include "libslic3r/Model.hpp"
 #include "libslic3r/Print.hpp"
 #include "libslic3r/PrintConfig.hpp"
@@ -93,9 +99,9 @@ TEST_CASE("Automatic filament map modes keep the per-filament limit lookup", "[S
     TwoExtruderSlicingConfig cfg;
     cfg.print_config.filament_map_mode.value = GENERATE(fmmAutoForFlush, fmmAutoForMatch, fmmDefault);
     // The map is decided after slicing in these modes, so a map in the config is not read.
-    cfg.print_config.filament_map.values = {2, 2};
+    cfg.print_config.filament_map.values = {1, 1};
 
-    // Filament 2 (zero based id 1) reads the second column, whatever the map says.
+    // Object filament ids are zero-based: 1 selects the second nozzle.
     const SlicingParameters params = cfg.create({1});
     CHECK(params.valid);
     CHECK_THAT(params.min_layer_height, WithinAbs(0.08, EPS));
