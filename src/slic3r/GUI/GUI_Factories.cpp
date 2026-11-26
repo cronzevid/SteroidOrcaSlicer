@@ -123,7 +123,11 @@ std::map<std::string, std::vector<SimpleSettingData>>  SettingsFactory::OBJECT_C
                     {"support_object_xy_distance", "",30}, {"bridge_no_support", "",31},{"max_bridge_length", "",32},{"support_critical_regions_only", "",33},{"support_remove_small_overhang","",34},
                     {"support_object_first_layer_gap","",35}
                     }},
-    { L("Speed"), {{"support_speed", "",12}, {"support_interface_speed", "",13}
+    { L("Speed"), {{"support_speed", "",12}, {"support_interface_speed", "",13},
+                   {"automatic_height_slowdown", "",14}, {"height_slowdown_initial_layers", "",15},
+                   {"height_slowdown_start_speed", "",16}, {"height_slowdown_end_speed", "",17}, {"height_slowdown_end_height", "",21},
+                   {"height_slowdown_end_travel_acceleration", "",18}, {"height_slowdown_min_speed", "",19},
+                   {"height_slowdown_min_acceleration", "",20}
                   }}
 };
 

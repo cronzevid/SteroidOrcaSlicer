@@ -1468,6 +1468,16 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionInt,  interlocking_depth))
     ((ConfigOptionInt,  interlocking_boundary_avoidance))
 
+    // Slow down (or speed up) by the height of the object. Per object, so that it can be set for the objects that need it.
+    ((ConfigOptionBool,                automatic_height_slowdown))
+    ((ConfigOptionInt,                 height_slowdown_initial_layers))
+    ((ConfigOptionPercent,             height_slowdown_start_speed))
+    ((ConfigOptionPercent,             height_slowdown_end_speed))
+    ((ConfigOptionFloat,               height_slowdown_end_height))
+    ((ConfigOptionPercent,             height_slowdown_end_travel_acceleration))
+    ((ConfigOptionFloat,               height_slowdown_min_speed))
+    ((ConfigOptionFloat,               height_slowdown_min_acceleration))
+
     // Orca: internal use only
     ((ConfigOptionBool,  calib_flowrate_topinfill_special_order)) // ORCA: special flag for flow rate calibration
 

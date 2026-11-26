@@ -4207,6 +4207,86 @@ void PrintConfigDef::init_fff_params()
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionInt(0));
 
+    def = this->add("automatic_height_slowdown", coBool);
+    def->label = L("Slow down by model height");
+    def->category = L("Speed");
+    def->tooltip = L("Slow down printing as the print gets taller, which reduces the vibration of tall, thin objects. The speed changes "
+                     "linearly from the start speed, on the first layer after the layers that are not affected, to the end speed at the end "
+                     "height. A low object therefore gets only a small part of the slowdown.\n"
+                     "The acceleration and the speed of the travel moves follow the end speed but are never increased, and the travel "
+                     "acceleration has its own end value. Skirt, brim and support are not changed. The volumetric speed limit of the "
+                     "filament and the speed limits of the printer still apply. This can be set for each object.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(false));
+
+    def = this->add("height_slowdown_initial_layers", coInt);
+    def->label = L("Layers not affected");
+    def->tooltip = L("Number of layers at the start of the object that keep their normal speed. The slowdown starts on the layer after them.");
+    def->sidetext = L("layers"); // ORCA add side text
+    def->min = 0;
+    def->mode = comExpert;
+    def->set_default_value(new ConfigOptionInt(3));
+
+    def = this->add("height_slowdown_start_speed", coPercent);
+    def->label = L("Start speed");
+    def->tooltip = L("Printing speed on the first layer that is slowed down, as a percentage of the normal speed. 100% starts at the normal "
+                     "speed. Values above 100% speed up the lower part of the object, limited by the volumetric speed of the filament and the "
+                     "speed limits of the printer. The acceleration is not increased.");
+    def->sidetext = "%";
+    def->min = 10;
+    def->max = 200;
+    def->mode = comExpert;
+    def->set_default_value(new ConfigOptionPercent(100));
+
+    def = this->add("height_slowdown_end_speed", coPercent);
+    def->label = L("End speed");
+    def->tooltip = L("Printing speed at the end height, as a percentage of the normal speed. The speed changes linearly between "
+                     "the start speed and this. The acceleration and the travel speed are lowered to the same percentage, but never raised.");
+    def->sidetext = "%";
+    def->min = 10;
+    def->max = 200;
+    def->mode = comExpert;
+    def->set_default_value(new ConfigOptionPercent(50));
+
+    def = this->add("height_slowdown_end_height", coFloat);
+    def->label = L("End height");
+    def->tooltip = L("Height at which the slowdown reaches its end values. Above it the end values are kept. 0 uses the printable height of "
+                     "the printer, so a low object is hardly slowed down and a tall one gets the full slowdown. Enter the height of the "
+                     "object to slow it down fully at its top.");
+    def->sidetext = L("mm");
+    def->min = 0;
+    def->mode = comExpert;
+    def->set_default_value(new ConfigOptionFloat(0));
+
+    def = this->add("height_slowdown_end_travel_acceleration", coPercent);
+    def->label = L("End travel acceleration");
+    def->tooltip = L("Travel acceleration at the end height, as a percentage of the normal travel acceleration. It changes linearly "
+                     "from the first layer that is slowed down. Travel moves are fast and swing the toolhead the most, so they usually need a "
+                     "lower value than the printing acceleration.");
+    def->sidetext = "%";
+    def->min = 10;
+    def->max = 100;
+    def->mode = comExpert;
+    def->set_default_value(new ConfigOptionPercent(25));
+
+    def = this->add("height_slowdown_min_speed", coFloat);
+    def->label = L("Minimum speed");
+    def->tooltip = L("The slowdown does not lower the printing speed or the travel speed below this. A speed that is already lower is "
+                     "not changed. 0 means no limit.");
+    def->sidetext = L("mm/s");
+    def->min = 0;
+    def->mode = comExpert;
+    def->set_default_value(new ConfigOptionFloat(30));
+
+    def = this->add("height_slowdown_min_acceleration", coFloat);
+    def->label = L("Minimum acceleration");
+    def->tooltip = L("The slowdown does not lower the acceleration, including the travel acceleration, below this. A value that is "
+                     "already lower is not changed. 0 means no limit.");
+    def->sidetext = L("mm/s²");
+    def->min = 0;
+    def->mode = comExpert;
+    def->set_default_value(new ConfigOptionFloat(500));
+
     def = this->add("nozzle_temperature_initial_layer", coInts);
     def->label = L("First layer");
     def->full_label = L("First layer nozzle temperature");
