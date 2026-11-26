@@ -40,6 +40,7 @@
 #include <array>
 #include <cstdlib>
 #include <memory>
+#include <optional>
 #include <map>
 #include <unordered_map>
 #include <optional>
@@ -142,6 +143,8 @@ public:
     }
 
     std::string prime(GCode &gcodegen);
+    // Where the first tower block starts, in object coordinates.
+    std::optional<Point> first_block_start(GCode &gcodegen) const;
     void next_layer() { ++ m_layer_idx; m_tool_change_idx = 0; m_layer_joined = false; }
     // The next object layer joined the current tower layer, so its purges print down at that layer's z.
     void join_layer() { m_layer_joined = true; }
