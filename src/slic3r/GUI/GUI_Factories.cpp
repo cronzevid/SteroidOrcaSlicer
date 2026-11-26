@@ -128,7 +128,11 @@ std::map<std::string, std::vector<SimpleSettingData>>  SettingsFactory::OBJECT_C
                    {"height_slowdown_start_speed", "",16}, {"height_slowdown_end_speed", "",17}, {"height_slowdown_end_height", "",21},
                    {"height_slowdown_end_travel_acceleration", "",18}, {"height_slowdown_min_speed", "",19},
                    {"height_slowdown_min_acceleration", "",20}
-                  }}
+                  }},
+    // Orca: the bone infill is generated once per object, so its settings apply to whole objects only.
+    { L("Strength"), {{"bone_falloff", "",1}, {"bone_falloff_curve", "",1}, {"bone_falloff_custom", "",1}, {"bone_hollow_depth", "",1},
+                      {"bone_irregularity", "",1}, {"bone_isotropy", "",1}, {"bone_max_bridge", "",1}
+                     }}
 };
 
 std::map<std::string, std::vector<SimpleSettingData>> SettingsFactory::PART_CATEGORY_SETTINGS =
