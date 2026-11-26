@@ -1379,14 +1379,14 @@ void PresetUpdater::sync(std::string http_url, std::string language, std::string
 	//p->set_download_prefs(GUI::wxGetApp().app_config);
 	if (!p->enabled_version_check && !p->enabled_config_update) { return; }
 
-	p->thread = std::thread([this, http_url, language, plugin_version]() {
+	p->thread = std::thread([this, http_url, language]() {
 		try {
 			this->p->sync_version();
 			if (p->cancel)
 				return;
 			// Vendor profile updates are triggered by check_vendor_update()
 			// after the startup printer preset has been restored.
-            this->p->sync_plugins(http_url, plugin_version);
+            // SteroidOrcaSlicer: the network plug-in is bundled, Bambu Lab plug-ins are not synced.
             this->p->sync_printer_config(http_url);
             // Orca (PR #130): the filament library is always installed, so refresh it
             // from the updater on every startup sync rather than deferring to check_vendor_update().

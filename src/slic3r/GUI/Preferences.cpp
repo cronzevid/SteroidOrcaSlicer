@@ -1330,104 +1330,10 @@ wxBoxSizer *PreferencesDialog::create_item_network_plugin_version(wxString title
 {
     wxBoxSizer *m_sizer = create_item_label(title, tooltip);
 
-    m_network_version_combo = new ::ComboBox(m_parent, wxID_ANY, wxEmptyString, wxDefaultPosition, DESIGN_LARGE_COMBOBOX_SIZE, 0, nullptr, wxCB_READONLY);
-    m_network_version_combo->GetDropDown().SetUseContentWidth(true);
-    m_network_version_combo->SetToolTip(tooltip);
-
-    std::string current_version = app_config->get_network_plugin_version();
-    if (current_version.empty()) {
-        current_version = get_latest_network_version();
-    }
-    int current_selection = 0;
-
-    m_available_versions = get_all_available_versions();
-
-    for (size_t i = 0; i < m_available_versions.size(); i++) {
-        const auto& ver = m_available_versions[i];
-        m_network_version_combo->Append(network_version_label(ver));
-        if (current_version == ver.version) {
-            current_selection = i;
-        }
-    }
-
-    m_network_version_combo->SetSelection(current_selection);
-    m_sizer->Add(m_network_version_combo, 0, wxALIGN_CENTER);
-
-    m_network_version_combo->GetDropDown().Bind(wxEVT_COMBOBOX, [this](wxCommandEvent& e) {
-        e.Skip(); // order-independent flag read after this handler returns; every path just returns
-        int selection = e.GetSelection();
-        if (selection < 0 || selection >= (int) m_available_versions.size())
-            return;
-
-        const auto& selected_ver = m_available_versions[selection];
-        const std::string new_version = selected_ver.version;
-        std::string old_version = app_config->get_network_plugin_version();
-        if (old_version.empty())
-            old_version = get_latest_network_version();
-
-        // Move the combo back to the row for `version`, so the UI never shows a build other
-        // than the one actually configured/loaded (e.g. after a declined or refused switch).
-        auto reselect = [this](const std::string& version) {
-            for (size_t i = 0; i < m_available_versions.size(); ++i)
-                if (m_available_versions[i].version == version) {
-                    m_network_version_combo->SetSelection((int) i);
-                    break;
-                }
-        };
-
-        if (new_version == old_version)
-            return;
-
-        BOOST_LOG_TRIVIAL(info) << "Network plugin version selection changed from " << old_version << " to " << new_version;
-
-        if (!selected_ver.warning.empty()) {
-            MessageDialog warn_dlg(this, wxString::FromUTF8(selected_ver.warning), _L("Warning"), wxOK | wxCANCEL | wxICON_WARNING);
-            if (warn_dlg.ShowModal() != wxID_OK) {
-                reselect(old_version);
-                return;
-            }
-        }
-
-        // A build already present on disk loads directly with a hot reload - on any platform
-        // and across series (legacy <-> modern). Only claim success once the build that
-        // actually loaded is the one that was requested.
-        if (Slic3r::NetworkAgent::versioned_library_exists(new_version)) {
-            app_config->set_network_plugin_version(new_version);
-            app_config->save();
-            BOOST_LOG_TRIVIAL(info) << "Version " << new_version << " already exists on disk, triggering hot reload";
-            // Claim success only once the series that actually loaded is the one requested - the
-            // loaded plug-in reports its full build (02.08.01.53) while the requested identity is
-            // the series (02.08.01), so compare series, not the raw string.
-            if (wxGetApp().hot_reload_network_plugin() &&
-                network_plugin_series(Slic3r::NetworkAgent::get_version()) == network_plugin_series(new_version)) {
-                MessageDialog dlg(this, _L("Network plug-in switched successfully."), _L("Success"), wxOK | wxICON_INFORMATION);
-                dlg.ShowModal();
-            } else {
-                MessageDialog dlg(this, _L("Failed to load network plug-in. Please restart the application."), _L("Restart Required"), wxOK | wxICON_WARNING);
-                dlg.ShowModal();
-                reselect(app_config->get_network_plugin_version());
-            }
-            return;
-        }
-
-        // Not on disk: offer to download it. The endpoint is series-keyed and serves that series'
-        // newest build. (A same-series custom build is only ever listed when its file is on disk,
-        // so it takes the hot-reload branch above; the only not-on-disk selectable is a series or
-        // legacy entry that genuinely needs fetching.)
-        wxString msg = wxString::Format(
-            _L("You've selected network plug-in version %s.\n\nWould you like to download and install this version now?\n\nNote: The application may need to restart after installation."),
-            wxString::FromUTF8(new_version));
-        MessageDialog dlg(this, msg, _L("Download Network Plug-in"), wxYES_NO | wxICON_QUESTION);
-        if (dlg.ShowModal() == wxID_YES) {
-            app_config->set_network_plugin_version(new_version);
-            app_config->save();
-            DownloadProgressDialog progress_dlg(_L("Downloading Network Plug-in"));
-            progress_dlg.ShowModal();
-            reselect(app_config->get_network_plugin_version());
-        } else {
-            reselect(old_version);
-        }
-    });
+    // SteroidOrcaSlicer: only the bundled Open Bamboo Networking plug-in exists, so there is nothing to choose.
+    auto version_text = new wxStaticText(m_parent, wxID_ANY, wxString::FromUTF8(BUNDLED_NETWORK_PLUGIN_SERIES " (Open Bamboo Networking)"));
+    version_text->SetToolTip(tooltip);
+    m_sizer->Add(version_text, 0, wxALIGN_CENTER);
 
     auto reload_btn = new Button(m_parent, wxEmptyString, "refresh", 0, 16);
     reload_btn->SetStyle(ButtonStyle::Regular, ButtonType::Icon);

@@ -430,12 +430,14 @@ struct NetworkLibraryVersion {
 // queue_plate_id that 02.08.02 appended, and whose malformed bind table macOS 27 refuses to
 // load), 02.01.01, 02.00.02 and older - must stay out; is_supported_network_version() is the
 // gate that keeps them from loading.
+// SteroidOrcaSlicer: the only network plug-in is the bundled Open Bamboo Networking build of the
+// series below; nothing is downloaded from Bambu Lab. BUNDLED_NETWORK_PLUGIN_VERSION is the full
+// build the plug-in reports and is also read by CMakeLists.txt to build it (OBN_VERSION).
+#define BUNDLED_NETWORK_PLUGIN_SERIES "02.08.04"
+#define BUNDLED_NETWORK_PLUGIN_VERSION "02.08.04.99"
+
 static const NetworkLibraryVersion AVAILABLE_NETWORK_VERSIONS[] = {
-    {"02.08.04", "02.08.04", nullptr, true, nullptr, NetworkAbi::Current},
-    {"02.03.00", "02.03.00", nullptr, false,
-     "An older plug-in series. Features that need newer plug-in support, such as print-failure "
-     "snapshots in the device error dialog, are unavailable.", NetworkAbi::V0203},
-    {BAMBU_NETWORK_AGENT_VERSION_LEGACY, BAMBU_NETWORK_AGENT_VERSION_LEGACY " (legacy)", nullptr, false, nullptr, NetworkAbi::Legacy},
+    {BUNDLED_NETWORK_PLUGIN_SERIES, BUNDLED_NETWORK_PLUGIN_SERIES " (Open Bamboo Networking)", nullptr, true, nullptr, NetworkAbi::Current},
 };
 
 static const size_t AVAILABLE_NETWORK_VERSIONS_COUNT = sizeof(AVAILABLE_NETWORK_VERSIONS) / sizeof(AVAILABLE_NETWORK_VERSIONS[0]);
