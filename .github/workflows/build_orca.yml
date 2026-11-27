@@ -100,8 +100,14 @@ jobs:
           if ! ./build_linux.sh -istrlL; then
             # Report every compile error at once, not only the first one ninja stopped on.
             echo "::group::All compile errors"
-            cmake --build build --config Release -- -k 0 2>&1 | grep -E 'error:|FAILED:' -A4 | head -600 || true
+            cmake --build build --config Release -- -k 0 > build_errors.log 2>&1 || true
+            grep -E 'error:|FAILED:' -A4 build_errors.log | head -600 || true
             echo "::endgroup::"
+            # Also as annotations, which the API serves without signing in: all errors in one, then the first few on their lines.
+            all=$(grep -E '^/[^:]+:[0-9]+:[0-9]+: (fatal )?error:' build_errors.log | sort -u | head -150 | sed -E "s#^${GITHUB_WORKSPACE}/##" | awk '{ gsub(/%/, "%25"); printf "%s%%0A", $0 }')
+            [ -n "$all" ] && echo "::error title=All compile errors::$all"
+            grep -E '^/[^:]+:[0-9]+:[0-9]+: (fatal )?error:' build_errors.log | sort -u | head -50 |
+              sed -E "s#^${GITHUB_WORKSPACE}/##; s#^([^:]+):([0-9]+):([0-9]+): (fatal )?error: (.*)#::error file=\1,line=\2,col=\3::\5#" || true
             exit 1
           fi
           ./scripts/check_appimage_libs.sh ./build/package ./build/package/bin/orca-slicer
