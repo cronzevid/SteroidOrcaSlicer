@@ -295,7 +295,7 @@ TEST_CASE("The lower region union retains its conservative installed nozzle limi
     object_config.min_feature_size.value = 25.;
     const Flow flow = Flow::new_from_config_width(frExternalPerimeter, ConfigOptionFloatOrPercent(0.6, false), 0.6, 0.1);
     PerimeterGenerator generator(nullptr, nullptr, 0.1, 0.05, flow, &region_config, &object_config, &print_config, spiral, 0., nullptr,
-                                 nullptr, nullptr, nullptr);
+                                 nullptr, nullptr, nullptr, /*number_of_layers*/ 3);
     generator.layer_id = 1;
     ExPolygons slices;
     for (double width : {0.04, 0.1, 0.3}) {
