@@ -58,6 +58,32 @@ jobs:
           # Multi-Config), so ctest needs the config: without it, plain add_test() tests
           # lose their labels and report "Not Run".
           scripts/run_unit_tests.sh "${{ inputs.test-dir }}" Release
+      # The API serves annotations without signing in, so a failing assertion can be read from outside the logs.
+      - name: Annotate failed tests
+        if: ${{ failure() }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          try:
+              root = ET.parse('ctest_results.xml').getroot()
+          except Exception as error:
+              print(f'no ctest results: {error}')
+              raise SystemExit(0)
+          def data(text):
+              return text.replace('%', '%25').replace('\r', '').replace('\n', '%0A')
+          def prop(text):
+              return data(text).replace(':', '%3A').replace(',', '%2C')
+          failed = []
+          for case in root.iter('testcase'):
+              if case.get('status') == 'fail' or case.find('failure') is not None:
+                  output = case.findtext('system-out') or ''
+                  failed.append((case.get('name') or '?', output[-4000:]))
+          for name, output in failed[:9]:
+              print(f'::error title={prop(name[:150])}::{data(output)}')
+          if failed:
+              print('::error title=Failed tests::' + data('\n'.join(name for name, _ in failed)))
+          PY
       - name: Upload Test Logs
         if: ${{ failure() }}
         uses: actions/upload-artifact@v7
