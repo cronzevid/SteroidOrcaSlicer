@@ -97,7 +97,13 @@ jobs:
       - name: Build slicer and tests
         shell: bash
         run: |
-          ./build_linux.sh -istrlL
+          if ! ./build_linux.sh -istrlL; then
+            # Report every compile error at once, not only the first one ninja stopped on.
+            echo "::group::All compile errors"
+            cmake --build build --config Release -- -k 0 2>&1 | grep -E 'error:|FAILED:' -A4 | head -600 || true
+            echo "::endgroup::"
+            exit 1
+          fi
           ./scripts/check_appimage_libs.sh ./build/package ./build/package/bin/orca-slicer
           appimage=./build/OrcaSlicer_Linux_AppImage${{ env.ubuntu-ver-str }}_${{ env.ver }}.AppImage
           mv -n ./build/OrcaSlicer_Linux_V${{ env.ver_pure }}.AppImage "$appimage"
