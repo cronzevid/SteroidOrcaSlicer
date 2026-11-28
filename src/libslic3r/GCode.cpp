@@ -9514,12 +9514,10 @@ std::string GCode::_extrude_piece(const ExtrusionPath &path, const std::string &
         }
     };
 
-    // reset markers before next segment
+    // The overhang marker carries the overhang degree, so each path opens its own. The other role
+    // markers close when the role changes, after the next path's role tag: closing them here would
+    // drop the fan to its base speed on every travel between two lines of the same role.
     append_role_based_fan_marker(erOverhangPerimeter, "_OVERHANG"sv, false);
-    append_role_based_fan_marker(erInternalBridgeInfill, "_INTERNAL_BRIDGE"sv, false);
-    append_role_based_fan_marker(erBridgeInfill, "_EXTERNAL_BRIDGE"sv, false);
-    append_role_based_fan_marker(erSupportMaterialInterface, "_SUPP_INTERFACE"sv, false);
-    append_role_based_fan_marker(erIroning, "_IRONING"sv, false);
 
     const std::string  bridge_description = is_bridge(path.role()) ? path_description + " (bridge)" : std::string();
     const std::string &description        = bridge_description.empty() ? path_description : bridge_description;
