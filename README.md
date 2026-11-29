@@ -53,6 +53,20 @@ This fork is based on OrcaSlicer 2.5.2 and contains several changes:
 2. Merged [repo](https://github.com/Wasupmacuz/arc-overhang-prusaslicer-integration/) that adds arc (wave) overhangs support
 3. Dropped BambuLab network plugin in favor of [OBN](https://github.com/ClusterM/open-bamboo-networking) (bundled, plug-in series 02.08.04)
 4. Removed all builds but ubuntu 24.04 (sorry guys)
+5. Merged open upstream PRs (adapted to this fork):
+   - [PR 16081](https://github.com/OrcaSlicer/OrcaSlicer/pull/16081): percentage line width validated against the nozzle it uses (mixed nozzles)
+   - [PR 16084](https://github.com/OrcaSlicer/OrcaSlicer/pull/16084): layer height limits read from the extruder a filament is mapped to
+   - [PR 16085](https://github.com/OrcaSlicer/OrcaSlicer/pull/16085): no dive into the start G-code purge line before travelling to the prime tower
+   - [PR 17917](https://github.com/OrcaSlicer/OrcaSlicer/pull/17917): no oozing diagonal travels across the prime tower
+   - [PR 15640](https://github.com/OrcaSlicer/OrcaSlicer/pull/15640): reliable Bambu LAN connections
+   - [PR 6738](https://github.com/OrcaSlicer/OrcaSlicer/pull/6738): variable fan speed between the overhang threshold and bridges, separate external bridge fan
+   - [PR 10565](https://github.com/OrcaSlicer/OrcaSlicer/pull/10565): extra perimeters on overhangs no longer break bridging
+   - [PR 17272](https://github.com/OrcaSlicer/OrcaSlicer/pull/17272): per-extruder layer heights at the same Z (multi-nozzle, like Bambu H3C/H2D)
+   - [PR 16826](https://github.com/OrcaSlicer/OrcaSlicer/pull/16826): short travel acceleration and consistent surface cooling (VFA reduction)
+   - [PR 17017](https://github.com/OrcaSlicer/OrcaSlicer/pull/17017): slow down by height for tall objects
+   - [PR 17212](https://github.com/OrcaSlicer/OrcaSlicer/pull/17212): extra wall overlap for Arachne overhangs
+   - [PR 16809](https://github.com/OrcaSlicer/OrcaSlicer/pull/16809): Bone sparse infill pattern
+   - [PR 15040](https://github.com/OrcaSlicer/OrcaSlicer/pull/15040): experimental conical support
 
 H2D/X2D mixed nozzle size printing ([PR 14125](https://github.com/OrcaSlicer/OrcaSlicer/pull/14125)) is part of upstream OrcaSlicer since 2.5.
 
