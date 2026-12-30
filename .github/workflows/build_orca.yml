@@ -23,22 +23,60 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           lfs: 'false'
 
       - name: load cached deps
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
-          path: ${{ inputs.cache-path }}
+          path: ${{ github.workspace }}/${{ inputs.cache-path }}
           key: ${{ inputs.cache-key }}
           fail-on-cache-miss: true
 
       - uses: lukka/get-cmake@latest
         with:
-          cmakeVersion: "~4.3.0"
+          cmakeVersion: "~4.3.0"  # use most recent 4.3.x version
           useLocalCache: true
           useCloudCache: true
+
+      # Compiler cache. Pushes save it, pull requests only restore it. A failed
+      # install costs the caching, not the build.
+      - name: Name the compiler cache leg
+        shell: bash
+        run: |
+          echo "CCACHE_LEG=Linux-amd64" >> "$GITHUB_ENV"
+          echo "CCACHE_ENTRY=ccache-Linux-amd64-${{ github.run_id }}-${{ github.run_attempt }}" >> "$GITHUB_ENV"
+
+      - name: Compiler cache
+        id: ccache
+        continue-on-error: true
+        uses: hendrikmuhs/ccache-action@v1.2.24
+        with:
+          key: ${{ env.CCACHE_LEG }}
+          max-size: 3G
+          restore: false
+          save: false
+          job-summary: ''
+
+      - name: Restore compiler cache
+        id: ccache_restore
+        if: ${{ steps.ccache.outcome == 'success' }}
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: ${{ env.CCACHE_ENTRY }}
+          restore-keys: ccache-${{ env.CCACHE_LEG }}-
+
+      - name: Enable compiler cache
+        if: ${{ steps.ccache.outcome == 'success' }}
+        shell: bash
+        run: |
+          echo "CMAKE_C_COMPILER_LAUNCHER=ccache" >> "$GITHUB_ENV"
+          echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache" >> "$GITHUB_ENV"
+          echo "CCACHE_SLOPPINESS=pch_defines,time_macros,include_file_mtime,include_file_ctime" >> "$GITHUB_ENV"
+          echo "CCACHE_DEPEND=1" >> "$GITHUB_ENV"
+          ccache -z
 
       - name: Get the version
         shell: bash
@@ -55,25 +93,58 @@ jobs:
       - name: Apt-Install Dependencies
         uses: ./.github/actions/apt-install-deps
 
+        # Tests must be built at the same time as the slicer.
       - name: Build slicer and tests
         shell: bash
         run: |
-          ./build_linux.sh -istrlL
+          if ! ./build_linux.sh -istrlL; then
+            # Report every compile error at once, not only the first one ninja stopped on.
+            echo "::group::All compile errors"
+            cmake --build build --config Release -- -k 0 > build_errors.log 2>&1 || true
+            grep -E 'error:|FAILED:' -A4 build_errors.log | head -600 || true
+            echo "::endgroup::"
+            # Also as annotations, which the API serves without signing in: all errors in one, then the first few on their lines.
+            all=$(grep -E '^/[^:]+:[0-9]+:[0-9]+: (fatal )?error:' build_errors.log | sort -u | head -150 | sed -E "s#^${GITHUB_WORKSPACE}/##" | awk '{ gsub(/%/, "%25"); printf "%s%%0A", $0 }')
+            [ -n "$all" ] && echo "::error title=All compile errors::$all"
+            grep -E '^/[^:]+:[0-9]+:[0-9]+: (fatal )?error:' build_errors.log | sort -u | head -50 |
+              sed -E "s#^${GITHUB_WORKSPACE}/##; s#^([^:]+):([0-9]+):([0-9]+): (fatal )?error: (.*)#::error file=\1,line=\2,col=\3::\5#" || true
+            exit 1
+          fi
           ./scripts/check_appimage_libs.sh ./build/package ./build/package/bin/orca-slicer
           appimage=./build/OrcaSlicer_Linux_AppImage${{ env.ubuntu-ver-str }}_${{ env.ver }}.AppImage
           mv -n ./build/OrcaSlicer_Linux_V${{ env.ver_pure }}.AppImage "$appimage"
           chmod +x "$appimage"
-          tar -cvpf build_tests.tar build/tests
+          tar -cvf build_tests.tar build/tests
 
+        # Use tar because upload-artifacts won't always preserve directory structure
+        # and doesn't preserve file permissions
       - name: Upload Test Artifact
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ github.sha }}-tests
+          name: ${{ github.sha }}-tests-linux-x86_64
           overwrite: true
           path: build_tests.tar
           retention-days: 5
           if-no-files-found: error
 
+      - name: Build system preset cache
+        shell: bash
+        run: |
+          # Both were packed from resources/ before the caches existed, so the
+          # AppImage is unpacked first and the caches shipped into it and into
+          # the package tree.
+          appimage=$(find build -maxdepth 1 -name "OrcaSlicer_Linux_AppImage*.AppImage" | head -1)
+          chmod +x "$appimage"
+          "$appimage" --appimage-extract
+          ./scripts/build_preset_cache.sh -b build build/package/resources/profiles squashfs-root/resources/profiles
+          # The runtime extracts every directory as 0700, and appimagetool refuses
+          # to pack a tree other users cannot read.
+          chmod -R a+rX squashfs-root
+          appimagetool=$(find build -name "appimagetool.AppImage" | head -1)
+          ARCH=$(uname -m) "$appimagetool" --appimage-extract-and-run squashfs-root "$appimage"
+          rm -rf squashfs-root
+
+      # Upstream's regression suite tracks upstream main, so a fork must not fail on it.
       - name: Run external slicer regression tests
         continue-on-error: true
         timeout-minutes: 20
@@ -89,3 +160,17 @@ jobs:
         with:
           name: OrcaSlicer_Linux_ubuntu_${{ env.ubuntu-ver }}_${{ env.ver }}
           path: "./build/OrcaSlicer_Linux_AppImage${{ env.ubuntu-ver-str }}_${{ env.ver }}.AppImage"
+
+      - name: Compiler cache statistics
+        if: ${{ always() && steps.ccache.outcome == 'success' }}
+        shell: bash
+        run: |
+          ccache --evict-older-than 7d
+          ccache -s -v || ccache -s
+
+      - name: Save compiler cache
+        if: ${{ always() && steps.ccache_restore.outcome == 'success' && github.event_name != 'pull_request' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ github.workspace }}/.ccache
+          key: ${{ env.CCACHE_ENTRY }}

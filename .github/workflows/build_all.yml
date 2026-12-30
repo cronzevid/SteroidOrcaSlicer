@@ -1,5 +1,7 @@
 name: Build all
 
+# SteroidOrcaSlicer: only the Ubuntu 24.04 x86_64 AppImage and its unit tests are built.
+
 on:
   push:
     branches:
@@ -7,14 +9,24 @@ on:
      - release/*
      - 2.5.0
      - 2.5.0-*
+     - 2.5.2
+     - 2.5.2-*
+     - 2.5.3-dev*
+     - 2.5.4-dev*
+     - 2.5.5-dev*
     paths:
      - 'deps/**'
+     - 'deps_src/**'
+     - 'cmake/**'
      - 'src/**'
      - '**/CMakeLists.txt'
      - 'version.inc'
      - 'localization/**'
      - 'resources/**'
-     - ".github/workflows/build_*.yml"
+     - ".github/workflows/*.yml"
+     - ".github/actions/**"
+     - 'build_linux.sh'
+     - 'scripts/**'
      - 'tests/**'
 
   pull_request:
@@ -22,14 +34,21 @@ on:
      - main
      - release/*
      - 2.5.0
+     - 2.5.2
+     - 2.5.3-dev*
+     - 2.5.4-dev*
+     - 2.5.5-dev*
     paths:
      - 'deps/**'
      - 'deps_src/**'
+     - 'cmake/**'
      - 'src/**'
      - '**/CMakeLists.txt'
      - 'version.inc'
-     - ".github/workflows/build_*.yml"
+     - ".github/workflows/*.yml"
+     - ".github/actions/**"
      - 'build_linux.sh'
+     - 'scripts/**'
      - 'tests/**'
 
   workflow_dispatch:
@@ -40,7 +59,7 @@ on:
         default: false
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  group: build-all-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -50,48 +69,12 @@ jobs:
     with:
       os: ubuntu-24.04
       build-deps-only: ${{ inputs.build-deps-only || false }}
-  unit_tests:
-    name: Unit Tests
-    runs-on: ubuntu-24.04
+
+  unit_tests_linux_x86_64:
+    name: Linux x86_64
     needs: build_linux
     if: ${{ !cancelled() && success() && !inputs.build-deps-only }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-        with:
-          sparse-checkout: |
-            .github
-            scripts
-            tests
-      - name: Apt-Install Dependencies
-        uses: ./.github/actions/apt-install-deps
-      - name: Restore Test Artifact
-        uses: actions/download-artifact@v8
-        with:
-          name: ${{ github.sha }}-tests
-      - uses: lukka/get-cmake@latest
-        with:
-          cmakeVersion: "~4.3.0"
-          useLocalCache: true
-          useCloudCache: true
-      - name: Unpackage and Run Unit Tests
-        timeout-minutes: 20
-        run: |
-          tar -xvf build_tests.tar
-          scripts/run_unit_tests.sh
-      - name: Upload Test Logs
-        uses: actions/upload-artifact@v7
-        if: ${{ failure() }}
-        with:
-          name: unit-test-logs
-          path: build/tests/**/*.log
-      - name: Publish Test Results
-        if: always()
-        uses: EnricoMi/publish-unit-test-result-action@v2
-        with:
-          files: "ctest_results.xml"
-      - name: Delete Test Artifact
-        if: success()
-        uses: geekyeggo/delete-artifact@v6
-        with:
-          name: ${{ github.sha }}-tests
+    uses: ./.github/workflows/unit_tests.yml
+    with:
+      os: ubuntu-24.04
+      artifact: ${{ github.sha }}-tests-linux-x86_64

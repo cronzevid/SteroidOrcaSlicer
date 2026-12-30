@@ -1,22 +1,50 @@
+#include "libslic3r/AdaptiveLayerMerge.hpp"
 #include "ClipperUtils.hpp"
+#include "libslic3r/ExPolygon.hpp"
 #include "ExtrusionEntity.hpp"
 #include "ExtrusionEntityCollection.hpp"
+#include "libslic3r/Flow.hpp"
 #include "Layer.hpp"
+#include "libslic3r/Polygon.hpp"
+#include "libslic3r/Polyline.hpp"
 #include "Print.hpp"
 #include "SupportMaterial.hpp"
+#include "libslic3r/Slicing.hpp"
+#include "libslic3r/Support/SupportLayer.hpp"
+#include "libslic3r/PrintConfig.hpp"
 #include "SupportCommon.hpp"
+#include "BeltFloorContext.hpp"
 #include "Geometry.hpp"
 #include "Point.hpp"
 #include "MutablePolygon.hpp"
+#include "libslic3r/libslic3r.h"
+#include "libslic3r/Surface.hpp"
+#include "libslic3r/TriangleSelector.hpp"
 
+#include <agg/agg_rendering_buffer.h>
+#include <agg/agg_renderer_base.h>
+#include <algorithm>
+#include <cfloat>
 #include <cmath>
+#include <iterator>
+#include <cstdint>
+#include <cstddef>
+#include <deque>
+#include <initializer_list>
+#include <limits>
+#include <map>
 #include <memory>
 #include <boost/log/trivial.hpp>
 #include <boost/container/static_vector.hpp>
 
+#include <set>
+#include <numeric>
 #include <tbb/parallel_for.h>
 #include <tbb/spin_mutex.h>
 #include <tbb/task_group.h>
+#include <vector>
+#include <utility>
+#include <tuple>
 
 #define SUPPORT_USE_AGG_RASTERIZER
 
@@ -48,6 +76,11 @@
 
 // #undef NDEBUG
 #include <cassert>
+#include "libslic3r/BoundingBox.hpp"
+#include "libslic3r/Line.hpp"
+#include "libslic3r/MultiMaterialSegmentation.hpp"
+#include "libslic3r/Support/SupportParameters.hpp"
+#include "libslic3r/SurfaceCollection.hpp"
 
 namespace Slic3r {
 
@@ -63,9 +96,9 @@ namespace Slic3r {
 #define PILLAR_SIZE (2.5)
 #define PILLAR_SPACING 10
 
-//#define SUPPORT_SURFACES_OFFSET_PARAMETERS ClipperLib::jtMiter, 3.
-//#define SUPPORT_SURFACES_OFFSET_PARAMETERS ClipperLib::jtMiter, 1.5
-#define SUPPORT_SURFACES_OFFSET_PARAMETERS ClipperLib::jtSquare, 0.
+//#define SUPPORT_SURFACES_OFFSET_PARAMETERS jtMiter, 3.
+//#define SUPPORT_SURFACES_OFFSET_PARAMETERS jtMiter, 1.5
+#define SUPPORT_SURFACES_OFFSET_PARAMETERS jtSquare, 0.
 
 static constexpr bool support_with_sheath = false;
 
@@ -333,8 +366,7 @@ PrintObjectSupportMaterial::PrintObjectSupportMaterial(const PrintObject *object
     m_print_config          (&object->print()->config()),
     m_object_config         (&object->config()),
     m_slicing_params        (slicing_params),
-    m_support_params        (*object),
-	m_object                (object)
+    m_support_params        (*object)
 {
 }
 
@@ -367,9 +399,20 @@ inline void layers_append(SupportGeneratorLayersPtr &dst, const SupportGenerator
 }
 
 // Support layer that is covered by some form of dense interface.
-static constexpr const std::initializer_list<SupporLayerType> support_types_interface { 
+static constexpr const std::initializer_list<SupporLayerType> support_types_interface {
     SupporLayerType::RaftInterface, SupporLayerType::BottomContact, SupporLayerType::BottomInterface, SupporLayerType::TopContact, SupporLayerType::TopInterface
 };
+
+// Forward declarations for belt floor helpers (defined later in this file).
+// belt_floor_surface_polygon is declared in SupportCommon.hpp (non-static,
+// shared with TreeSupport.cpp).
+
+static Polygons belt_floor_valid_region_polygon(
+    const SlicingParameters &slicing_params, const PrintConfig &print_config,
+    const PrintObject &object, coordf_t print_z);
+static void trim_support_layers_by_belt_floor(
+    const SlicingParameters &slicing_params, const PrintConfig &print_config,
+    const PrintObject &object, SupportGeneratorLayersPtr &support_layers);
 
 void PrintObjectSupportMaterial::generate(PrintObject &object)
 {
@@ -443,11 +486,12 @@ void PrintObjectSupportMaterial::generate(PrintObject &object)
         object, bottom_contacts, top_contacts, layer_storage);
 
     this->trim_support_layers_by_object(object, top_contacts, m_slicing_params.gap_support_object, m_slicing_params.gap_object_support, m_support_params.gap_xy);
+    trim_support_layers_by_belt_floor(m_slicing_params, *m_print_config, object, top_contacts);
 
 #ifdef SLIC3R_DEBUG
     for (const SupportGeneratorLayer *layer : top_contacts)
         Slic3r::SVG::export_expolygons(
-            debug_out_path("support-top-contacts-trimmed-by-object-%d-%lf.svg", iRun, layer->print_z), 
+            debug_out_path("support-top-contacts-trimmed-by-object-%d-%lf.svg", iRun, layer->print_z),
             union_ex(layer->polygons));
 #endif
 
@@ -473,6 +517,27 @@ void PrintObjectSupportMaterial::generate(PrintObject &object)
 
 
     BOOST_LOG_TRIVIAL(info) << "Support generator - Creating interfaces";
+
+    if (m_slicing_params.use_extruder_layer_heights) {
+        // Interface counts describe deposited layers of their own tool. Put those
+        // boundaries into the geometry stack before classifying base/interface areas.
+        std::vector<double> boundaries;
+        const double interface_height = m_support_params.support_material_interface_flow.height();
+        const double base_height = m_support_params.support_material_flow.height();
+        const auto add_boundaries = [&](const SupportGeneratorLayersPtr &contacts, size_t count, size_t base_count, bool top) {
+            for (const auto *contact : contacts) {
+                double z = top ? contact->bottom_print_z() : contact->print_z;
+                for (size_t i = 1; i < count; ++i) {
+                    z += (top ? -1. : 1.) * (i < count - base_count ? interface_height : base_height);
+                    boundaries.push_back(z);
+                }
+            }
+        };
+        add_boundaries(top_contacts, m_support_params.num_top_interface_layers, m_support_params.num_top_base_interface_layers, true);
+        add_boundaries(bottom_contacts, m_support_params.num_bottom_interface_layers, m_support_params.num_bottom_base_interface_layers, false);
+        split_support_layers(intermediate_layers, layer_storage, m_slicing_params.max_suport_layer_height,
+                             m_support_params.support_layer_height_min, m_slicing_params.first_print_layer_height, boundaries);
+    }
 
     // Propagate top / bottom contact layers to generate interface layers 
     // and base interface layers (for soluble interface / non souble base only)
@@ -510,12 +575,19 @@ void PrintObjectSupportMaterial::generate(PrintObject &object)
 
     BOOST_LOG_TRIVIAL(info) << "Support generator - Creating layers";
 
+    trim_support_layers_by_exclusion_volumes(
+        object, raft_layers, bottom_contacts, top_contacts, intermediate_layers,
+        interface_layers, base_interface_layers);
+
 // For debugging purposes, one may want to show only some of the support extrusions.
 //    raft_layers.clear();
 //    bottom_contacts.clear();
 //    top_contacts.clear();
 //    intermediate_layers.clear();
 //    interface_layers.clear();
+
+    schedule_support_layers(object, m_support_params, layer_storage, bottom_contacts, top_contacts,
+                            intermediate_layers, interface_layers, base_interface_layers);
 
 #ifdef SLIC3R_DEBUG
     SupportGeneratorLayersPtr layers_sorted =
@@ -603,6 +675,37 @@ Polygons collect_region_slices_by_type(const Layer &layer, SurfaceType surface_t
     return out;
 }
 
+// Belt printer: compute the belt-side half-plane polygon at a given print_z.
+// This represents the region where the belt surface exists (the "phantom top surface").
+// Support that overlaps with this polygon should terminate with a bottom contact.
+// Returns empty if belt floor is not active.
+Polygons belt_floor_surface_polygon(
+    const SlicingParameters &slicing_params,
+    const PrintConfig       &print_config,
+    const PrintObject       &object,
+    coordf_t                 print_z)
+{
+    BeltFloorContext ctx;
+    if (!ctx.init(slicing_params, print_config))
+        return {};
+    return ctx.surface_polygon(print_z);
+}
+
+// Belt printer: compute the valid-region half-plane polygon at a given print_z.
+// This is the region where support is allowed to exist (above the belt).
+// Used to clip the downward-propagating support projection.
+static Polygons belt_floor_valid_region_polygon(
+    const SlicingParameters &slicing_params,
+    const PrintConfig       &print_config,
+    const PrintObject       &object,
+    coordf_t                 print_z)
+{
+    BeltFloorContext ctx;
+    if (!ctx.init(slicing_params, print_config))
+        return {};
+    return ctx.valid_region_polygon(print_z);
+}
+
 // Collect outer contours of all slices of this layer.
 // This is useful for calculating the support base with holes filled.
 Polygons collect_slices_outer(const Layer &layer)
@@ -650,6 +753,7 @@ public:
         m_support_material_closing_radius(params.support_closing_radius)
     {
         if (m_style == smsDefault) m_style = smsGrid;
+        if (m_style == smsConical) m_style = smsSnug;
         if (std::set<SupportMaterialStyle>{smsTreeSlim, smsTreeStrong, smsTreeHybrid, smsTreeOrganic}.count(m_style))
             m_style = smsGrid;
         switch (m_style) {
@@ -678,7 +782,8 @@ public:
             // Oversample the grid to avoid leaking of supports through or around the object walls.
             int extrusion_width_scaled = scale_(params.extrusion_width);
             int oversampling = std::clamp(int(scale_(m_support_spacing) / (extrusion_width_scaled + 100)), 1, 8);
-            m_pixel_size = std::max<double>(extrusion_width_scaled + 21, scale_(m_support_spacing / oversampling));
+            // Use the rounded grid_resolution the bbox is aligned to, so the blocks stay on the fill lines on every layer.
+            m_pixel_size = std::max<double>(extrusion_width_scaled + 21, double(grid_resolution) / oversampling);
             // Add one empty column / row boundaries.
             m_bbox.offset(m_pixel_size);
             // Grid size fitting the support polygons plus one pixel boundary around the polygons.
@@ -930,9 +1035,9 @@ public:
                 ::fread(&y, sizeof(coord_t), 1, file);
                 poly.points.emplace_back(Point(x * scale, y * scale));
             }
+            printf("Polygon %d, area: %lf\n", i, area(poly.points));
             if (which == -1 || which == i)
                 m_support_polygons_deserialized.emplace_back(std::move(poly));
-            printf("Polygon %d, area: %lf\n", i, area(poly.points));
         }
         ::fread(&n_polygons, 4, 1, file);
         m_trimming_polygons_deserialized.reserve(n_polygons);
@@ -1354,8 +1459,6 @@ struct SlicesMarginCache
     float       offset { -1 };
     // Trimming polygons, including possibly the "build plate only" mask.
     Polygons    polygons;
-    // Trimming polygons, without the "build plate only" mask. If empty, use polygons.
-    Polygons    all_polygons;
 };
 
 // BBS
@@ -1394,6 +1497,9 @@ static inline ExPolygons detect_overhangs(
     const double threshold_rad = Geometry::deg2rad(thresh_angle);
     const bool bridge_no_support = object_config.bridge_no_support.value;
     const coordf_t xy_expansion = scale_(object_config.support_expansion.value);
+    // Build plate tilt: compute per-layer XY shift for tilted gravity direction
+    const Vec2d  tilt_slope = build_plate_tilt_slope(print_config);
+    const bool   has_tilt   = tilt_slope.cwiseAbs().maxCoeff() > EPSILON;
     float lower_layer_offset = 0;
 
     if (layer_id == 0)
@@ -1427,6 +1533,16 @@ static inline ExPolygons detect_overhangs(
             }
         }
 
+        // Apply build plate tilt: shift lower layer polygons to simulate tilted gravity.
+        // This is loop-invariant across regions, so compute it once here.
+        const Polygons *effective_lower = &lower_layer_polygons;
+        Polygons tilted_lower;
+        if (has_tilt) {
+            tilted_lower = lower_layer_polygons;
+            translate(tilted_lower, Point::new_scale(tilt_slope * lower_layer.height));
+            effective_lower = &tilted_lower;
+        }
+
         for (LayerRegion *layerm : layer.regions()) {
             // Extrusion width accounts for the roundings of the extrudates.
             // It is the maximum widh of the extrudate.
@@ -1445,7 +1561,7 @@ static inline ExPolygons detect_overhangs(
             Polygons layerm_polygons = to_polygons(layerm->slices.surfaces);
             if (lower_layer_offset == 0.f) {
                 // Support everything.
-                diff_polygons = diff(layerm_polygons, lower_layer_polygons);
+                diff_polygons = diff(layerm_polygons, *effective_lower);
                 if (buildplate_only) {
                     // Don't support overhangs above the top surfaces.
                     // This step is done before the contact surface is calculated by growing the overhang region.
@@ -1454,19 +1570,19 @@ static inline ExPolygons detect_overhangs(
             } else if (auto_normal_support) {
                 // Get the regions needing a suport, collapse very tiny spots.
                 //FIXME cache the lower layer offset if this layer has multiple regions.
-                diff_polygons = 
+                diff_polygons =
                     diff(layerm_polygons,
-                            expand(lower_layer_polygons, lower_layer_offset, SUPPORT_SURFACES_OFFSET_PARAMETERS));
-                if (buildplate_only && ! annotations.buildplate_covered[layer_id].empty()) {
+                            expand(*effective_lower, lower_layer_offset, SUPPORT_SURFACES_OFFSET_PARAMETERS));
+                if (buildplate_only && !annotations.buildplate_covered[layer_id].empty()) {
                     // Don't support overhangs above the top surfaces.
                     // This step is done before the contact surface is calculated by growing the overhang region.
                     diff_polygons = diff(diff_polygons, annotations.buildplate_covered[layer_id]);
                 }
                 if (! diff_polygons.empty()) {
                     // Offset the support regions back to a full overhang, restrict them to the full overhang.
-                    // This is done to increase size of the supporting columns below, as they are calculated by 
+                    // This is done to increase size of the supporting columns below, as they are calculated by
                     // propagating these contact surfaces downwards.
-                    diff_polygons = diff(intersection(expand(diff_polygons, lower_layer_offset, SUPPORT_SURFACES_OFFSET_PARAMETERS), layerm_polygons), lower_layer_polygons);
+                    diff_polygons = diff(intersection(expand(diff_polygons, lower_layer_offset, SUPPORT_SURFACES_OFFSET_PARAMETERS), layerm_polygons), *effective_lower);
                 }
                 //FIXME add user defined filtering here based on minimal area or minimum radius or whatever.
 
@@ -1588,7 +1704,7 @@ static inline std::tuple<Polygons, Polygons, double> detect_contacts(
 
         // Cache support trimming polygons derived from lower layer polygons, possible merged with "on build plate only" trimming polygons.
         auto slices_margin_update =
-            [&slices_margin, &layer, &lower_layer, &lower_layer_polygons, buildplate_only, has_enforcer, &annotations, layer_id]
+            [&slices_margin, &lower_layer, &lower_layer_polygons, buildplate_only, &annotations, layer_id]
         (float slices_margin_offset, float no_interface_offset) {
             if (slices_margin.offset != slices_margin_offset) {
                 slices_margin.offset = slices_margin_offset;
@@ -1597,9 +1713,6 @@ static inline std::tuple<Polygons, Polygons, double> detect_contacts(
                     // What is the purpose of no_interface_offset? Likely to not trim the contact layer by lower layer regions that are too thin to extrude?
                     offset2(lower_layer.lslices, -no_interface_offset * 0.5f, slices_margin_offset + no_interface_offset * 0.5f, SUPPORT_SURFACES_OFFSET_PARAMETERS);
                 if (buildplate_only && !annotations.buildplate_covered[layer_id].empty()) {
-                    if (has_enforcer)
-                        // Make a backup of trimming polygons before enforcing "on build plate only".
-                        slices_margin.all_polygons = slices_margin.polygons;
                     // Trim the inflated contact surfaces by the top surfaces as well.
                     slices_margin.polygons = union_(slices_margin.polygons, annotations.buildplate_covered[layer_id]);
                 }
@@ -1635,7 +1748,7 @@ static inline std::tuple<Polygons, Polygons, double> detect_contacts(
                         offset(
                             diff_polygons,
                             scaled<float>(SUPPORT_MATERIAL_MARGIN / NUM_MARGIN_STEPS),
-                            ClipperLib::jtRound,
+                            jtRound,
                             // round mitter limit
                             scale_(0.05)),
                         slices_margin.polygons);
@@ -1656,6 +1769,10 @@ static inline std::tuple<Polygons, Polygons, double> detect_contacts(
                 enforcer_polygons = diff(intersection(layer.lslices, enforcer_polygons_src),
                     // Inflate just a tiny bit to avoid intersection of the overhang areas with the object.
                     expand(lower_layer_polygons, 0.05f * no_interface_offset, SUPPORT_SURFACES_OFFSET_PARAMETERS));
+                if (buildplate_only && !annotations.buildplate_covered[layer_id].empty())
+                    // Enforcers are subject to the same restriction as automatic supports:
+                    // do not create a contact above an already printed surface.
+                    enforcer_polygons = diff(enforcer_polygons, annotations.buildplate_covered[layer_id]);
 #ifdef SLIC3R_DEBUG
                 SVG::export_expolygons(debug_out_path("support-top-contacts-enforcers-run%d-layer%d-z%f.svg", iRun, layer_id, layer.print_z),
                     { { layer.lslices,                                 { "layer.lslices",              "gray",   0.2f } },
@@ -1666,7 +1783,7 @@ static inline std::tuple<Polygons, Polygons, double> detect_contacts(
                 if (!enforcer_polygons.empty()) {
                     polygons_append(overhang_polygons, enforcer_polygons);
                     slices_margin_update(std::min(lower_layer_offset, float(scale_(gap_xy))), no_interface_offset);
-                    polygons_append(contact_polygons, diff(enforcer_polygons, slices_margin.all_polygons.empty() ? slices_margin.polygons : slices_margin.all_polygons));
+                    polygons_append(contact_polygons, diff(enforcer_polygons, slices_margin.polygons));
                 }
             }
     }
@@ -1745,10 +1862,17 @@ static inline std::pair<SupportGeneratorLayer*, SupportGeneratorLayer*> new_cont
         print_z  = layer.bottom_z();
         height   = layer.lower_layer->height;
         bottom_z = (layer_id == 1) ? slicing_params.object_print_z_min : layer.lower_layer->lower_layer->print_z;
+        if (slicing_params.use_extruder_layer_heights && layer_id > 1) {
+            const unsigned int filament = object_config.support_interface_top_layers.value > 0 ?
+                object_config.support_interface_filament.value : object_config.support_filament.value;
+            height = std::min(print_z - slicing_params.first_print_layer_height,
+                extruder_layer_height_for_filament(print_config, filament, object_config.layer_height.value));
+            bottom_z = print_z - height;
+        }
     }
     else {
         // BBS: need to consider adaptive layer heights
-        if (print_config.independent_support_layer_height) {
+        if (independent_support_layers(print_config, slicing_params)) {
             print_z = layer.bottom_z() - slicing_params.gap_support_object;
             height = 0;
         }
@@ -1781,13 +1905,13 @@ static inline std::pair<SupportGeneratorLayer*, SupportGeneratorLayer*> new_cont
 
         // Contact layer will be printed with a normal flow, but
         // it will support layers printed with a bridging flow.
-        if (object_config.thick_bridges && SupportMaterialInternal::has_bridging_extrusions(layer) && print_config.independent_support_layer_height) {
+        if (object_config.thick_bridges && SupportMaterialInternal::has_bridging_extrusions(layer) && independent_support_layers(print_config, slicing_params)) {
             coordf_t bridging_height = 0.;
             for (const LayerRegion* region : layer.regions())
                 bridging_height += region->region().bridging_height_avg(print_config);
             bridging_height /= coordf_t(layer.regions().size());
             // BBS: align bridging height
-            if (!print_config.independent_support_layer_height)
+            if (!independent_support_layers(print_config, slicing_params))
                 bridging_height = std::ceil(bridging_height / object_config.layer_height - EPSILON) * object_config.layer_height;
             coordf_t bridging_print_z = layer.print_z - bridging_height - slicing_params.gap_support_object;
             if (bridging_print_z >= min_print_z) {
@@ -1807,7 +1931,7 @@ static inline std::pair<SupportGeneratorLayer*, SupportGeneratorLayer*> new_cont
                     } else {
                         // BBS: if independent_support_layer_height is not enabled, the support layer_height should be the same as layer height.
                         // Note that for this case, adaptive layer height must be disabled.
-                        bridging_layer->height = print_config.independent_support_layer_height ? 0. : object_config.layer_height;
+                        bridging_layer->height = independent_support_layers(print_config, slicing_params) ? 0. : object_config.layer_height;
                         // Don't know the height yet.
                         bridging_layer->bottom_z = bridging_print_z - bridging_layer->height;
                     }
@@ -1842,7 +1966,11 @@ static inline void fill_contact_layer(
 #endif // SLIC3R_DEBUG
     )
 {
-    const SupportGridParams grid_params(object_config, support_material_flow);
+    SupportGridParams grid_params(object_config, support_material_flow);
+    const bool conical_style = object_config.enable_support.value &&
+                               object_config.support_style.value == smsConical;
+    if (conical_style)
+        grid_params.style = smsSnug;
 
     Polygons lower_layer_polygons_for_dense_interface_cache;
     auto lower_layer_polygons_for_dense_interface = [&lower_layer_polygons_for_dense_interface_cache, &lower_layer_polygons, no_interface_offset]() -> const Polygons& {
@@ -1862,7 +1990,7 @@ static inline void fill_contact_layer(
 #endif // SLIC3R_DEBUG
         ));
     // 2) infill polygons, expand them by half the extrusion width + a tiny bit of extra.
-    bool reduce_interfaces = object_config.support_style.value != smsSnug && layer_id > 0 && !slicing_params.zero_gap_interface_top;
+    bool reduce_interfaces = grid_params.style != smsSnug && layer_id > 0 && !slicing_params.zero_gap_interface_top;
     if (reduce_interfaces) {
         // Reduce the amount of dense interfaces: Do not generate dense interfaces below overhangs with 60% overhang of the extrusions.
         Polygons dense_interface_polygons = diff(overhang_polygons, lower_layer_polygons_for_dense_interface());
@@ -1906,53 +2034,6 @@ static inline void fill_contact_layer(
             , "top_contact_polygons3", iRun, layer_id, layer.print_z
 #endif // SLIC3R_DEBUG
             );
-    }
-
-    if (! enforcer_polygons.empty() && ! slices_margin.all_polygons.empty() && layer_id > 0) {
-        // Support enforcers used together with support enforcers. The support enforcers need to be handled separately from the rest of the support.
-        
-        SupportGridPattern support_grid_pattern(&enforcer_polygons, &slices_margin.all_polygons, grid_params);
-        // 1) Contact polygons will be projected down. To keep the interface and base layers from growing, return a contour a tiny bit smaller than the grid cells.
-        new_layer.enforcer_polygons = std::make_unique<Polygons>(support_grid_pattern.extract_support(grid_params.expansion_to_propagate, true
-#ifdef SLIC3R_DEBUG
-            , "top_contact_polygons4", iRun, layer_id, layer.print_z
-#endif // SLIC3R_DEBUG
-            ));
-        Polygons new_polygons;
-        bool needs_union = ! new_layer.polygons.empty();
-        if (reduce_interfaces) {
-            // 2) infill polygons, expand them by half the extrusion width + a tiny bit of extra.
-            // Reduce the amount of dense interfaces: Do not generate dense interfaces below overhangs with 60% overhang of the extrusions.
-            Polygons dense_interface_polygons = diff(enforcer_polygons, lower_layer_polygons_for_dense_interface());
-            if (! dense_interface_polygons.empty()) {
-                dense_interface_polygons =
-                    diff(
-                        // Regularize the contour.
-                        expand(dense_interface_polygons, no_interface_offset * 0.1f),
-                        slices_margin.all_polygons);
-                // Support islands, to be stretched into a grid.
-                //FIXME The regularization of dense_interface_polygons above may stretch dense_interface_polygons outside of the contact polygons,
-                // thus some dense interface areas may not get supported. Trim the excess with contact_polygons at the following line.
-                // See for example GH #4874.
-                Polygons dense_interface_polygons_trimmed = intersection(dense_interface_polygons, *new_layer.enforcer_polygons);
-                SupportGridPattern support_grid_pattern(&dense_interface_polygons_trimmed, &slices_margin.all_polygons, grid_params);
-                // Extend the polygons to extrude with the contact polygons of support enforcers.
-                new_polygons = support_grid_pattern.extract_support(grid_params.expansion_to_slice, false
-    #ifdef SLIC3R_DEBUG
-                    , "top_contact_polygons5", iRun, layer_id, layer.print_z
-    #endif // SLIC3R_DEBUG
-                    );
-            }
-        } else {
-            new_polygons = support_grid_pattern.extract_support(grid_params.expansion_to_slice, true
-    #ifdef SLIC3R_DEBUG
-                , "top_contact_polygons6", iRun, layer_id, layer.print_z
-    #endif // SLIC3R_DEBUG
-                );
-        }
-        append(new_layer.polygons, std::move(new_polygons));
-        if (needs_union)
-            new_layer.polygons = union_(new_layer.polygons);
     }
 
 #ifdef SLIC3R_DEBUG
@@ -2171,7 +2252,7 @@ SupportGeneratorLayersPtr PrintObjectSupportMaterial::top_contact_layers(
 
     // check if the sharp tails should be extended higher
     bool detect_first_sharp_tail_only = false;
-    const coordf_t extrusion_width = m_object_config->line_width.get_abs_value(object.print()->config().nozzle_diameter.get_at(object.config().support_interface_filament-1));
+    const coordf_t extrusion_width = m_object_config->line_width.get_abs_value(nozzle_diameter_for_filament(object.print()->config(), object.config().support_interface_filament, object.print()->is_BBL_printer()));
     const coordf_t extrusion_width_scaled = scale_(extrusion_width);
     if (is_auto(m_object_config->support_type.value) && g_config_support_sharp_tails && !detect_first_sharp_tail_only) {
         for (size_t layer_nr = layer_id_start; layer_nr < num_layers; layer_nr++) {
@@ -2440,7 +2521,7 @@ static inline SupportGeneratorLayer* detect_bottom_contacts(
     // with some spacing from object - it looks we don't need the actual
     // top shapes so this can be done here
     Layer* upper_layer = layer.upper_layer;
-    if (object.print()->config().independent_support_layer_height) {
+    if (independent_support_layers(object.print()->config(), object.slicing_parameters())) {
         // If the layer is extruded with no bridging flow, support just the normal extrusions.
         layer_new.height = slicing_params.zero_gap_interface_bottom ?
             // Align the interface layer with the object's layer height.
@@ -2527,9 +2608,98 @@ static inline SupportGeneratorLayer* detect_bottom_contacts(
     return &layer_new;
 }
 
-// Returns polygons to print + polygons to propagate downwards.
-// Called twice: First for normal supports, possibly trimmed by "on build plate only", second for support enforcers not trimmed by "on build plate only".
-static inline std::pair<Polygons, Polygons> project_support_to_grid(const Layer &layer, const SupportGridParams &grid_params, const Polygons &overhangs, Polygons *layer_buildplate_covered
+// Belt printer: detect bottom contacts where support meets the belt floor plane.
+// Modeled on detect_bottom_contacts() but uses the belt plane polygon instead of stTop surfaces.
+static inline SupportGeneratorLayer* detect_belt_floor_bottom_contacts(
+    const SlicingParameters                          &slicing_params,
+    const SupportParameters                          &support_params,
+    const PrintConfig                                &print_config,
+    const PrintObject                                &object,
+    const Layer                                      &layer,
+    // Existing top contact layers, for snapping.
+    const SupportGeneratorLayersPtr                  &top_contacts,
+    size_t                                            contact_idx,
+    SupportGeneratorLayerStorage                     &layer_storage,
+    std::vector<Polygons>                            &layer_support_areas,
+    const Polygons                                   &supports_projected)
+{
+    // Compute the belt surface polygon at this layer's Z.
+    Polygons belt_surface = belt_floor_surface_polygon(slicing_params, print_config, object, layer.print_z);
+    if (belt_surface.empty())
+        return nullptr;
+
+    // Find where projected support overlaps the belt surface.
+    Polygons touching = intersection(belt_surface, supports_projected);
+    if (touching.empty())
+        return nullptr;
+
+    assert(layer.id() >= slicing_params.raft_layers());
+    size_t layer_id = layer.id() - slicing_params.raft_layers();
+
+    // Allocate a new bottom contact layer resting on the belt plane.
+    SupportGeneratorLayer &layer_new = layer_storage.allocate_unguarded(SupporLayerType::BottomContact);
+
+    // No object layer to sync with -- compute heights directly from flow parameters.
+    layer_new.height  = support_params.support_material_bottom_interface_flow.height();
+    layer_new.print_z = layer.print_z + layer_new.height + slicing_params.gap_object_support;
+    layer_new.bottom_z = layer.print_z;
+    layer_new.idx_object_layer_below = layer_id;
+    layer_new.bridging = ! slicing_params.zero_gap_interface_bottom && object.config().thick_bridges;
+    layer_new.polygons = expand(touching, float(support_params.support_material_flow.scaled_width()), SUPPORT_SURFACES_OFFSET_PARAMETERS);
+
+    if (! slicing_params.zero_gap_interface_bottom) {
+        // Snap to nearby top contact layers to avoid very thin support layers.
+        for (size_t top_idx = size_t(std::max<int>(0, int(contact_idx)));
+            top_idx < top_contacts.size() && top_contacts[top_idx]->print_z < layer_new.print_z + support_params.support_layer_height_min + EPSILON;
+            ++ top_idx) {
+            if (top_contacts[top_idx]->print_z > layer_new.print_z - support_params.support_layer_height_min - EPSILON) {
+                coordf_t diff = layer_new.print_z - top_contacts[top_idx]->print_z;
+                assert(std::abs(diff) <= support_params.support_layer_height_min + EPSILON);
+                if (diff > 0.F) {
+                    if (layer_new.height - diff > support_params.support_layer_height_min) {
+                        layer_new.print_z = top_contacts[top_idx]->print_z;
+                        layer_new.height -= diff;
+                    } else {
+                        continue;
+                    }
+                } else {
+                    layer_new.print_z = top_contacts[top_idx]->print_z;
+                    layer_new.height -= diff;
+                }
+                break;
+            }
+        }
+    }
+
+    // Trim the already created base layers above this belt contact.
+    touching = expand(touching, float(SCALED_EPSILON));
+    for (int layer_id_above = int(layer_id) + 1; layer_id_above < int(object.total_layer_count()); ++ layer_id_above) {
+        const Layer &layer_above = *object.layers()[layer_id_above];
+        if (layer_above.print_z > layer_new.print_z - EPSILON)
+            break;
+        if (Polygons &above = layer_support_areas[layer_id_above]; ! above.empty())
+            above = diff(above, touching);
+    }
+
+    return &layer_new;
+}
+
+struct ProjectedSupport
+{
+    Polygons support;
+    Polygons gridded_projection;
+    Polygons raw_projection;
+};
+
+// Returns polygons to print, polygons to propagate downwards on the support grid,
+// and the cleaned projection before grid rasterization.
+// Called for normal supports and, when support may rest on the model, separately for enforcers.
+static inline ProjectedSupport project_support_to_grid(
+    const Layer             &layer,
+    const SupportGridParams &grid_params,
+    const Polygons          &overhangs,
+    Polygons                *layer_buildplate_covered,
+    bool                     preserve_projection_shape
 #ifdef SLIC3R_DEBUG 
     , size_t iRun, size_t layer_id, const char *debug_name
 #endif /* SLIC3R_DEBUG */
@@ -2555,10 +2725,13 @@ static inline std::pair<Polygons, Polygons> project_support_to_grid(const Layer 
           { { union_ex(overhangs_projection) },  { "overhangs_projection", "red", "black", "", scaled<coord_t>(0.1f), 0.5f } } });
 #endif /* SLIC3R_DEBUG */
 
-    SupportGridPattern support_grid_pattern(&overhangs_projection, &trimming, grid_params);
+    SupportGridParams projection_params = grid_params;
+    if (preserve_projection_shape)
+        projection_params.style = smsSnug;
+    SupportGridPattern support_grid_pattern(&overhangs_projection, &trimming, projection_params);
     tbb::task_group task_group_inner;
 
-    std::pair<Polygons, Polygons> out;
+    ProjectedSupport out;
 
     // 1) Cache the slice of a support volume. The support volume is expanded by 1/2 of support material flow spacing
     // to allow a placement of suppot zig-zag snake along the grid lines.
@@ -2567,7 +2740,7 @@ static inline std::pair<Polygons, Polygons> project_support_to_grid(const Layer 
         , &layer, layer_id, iRun, debug_name
 #endif /* SLIC3R_DEBUG */
     ] {
-            out.first = support_grid_pattern.extract_support(grid_params.expansion_to_slice, true
+            out.support = support_grid_pattern.extract_support(grid_params.expansion_to_slice, true
 #ifdef SLIC3R_DEBUG
                 , (std::string(debug_name) + "_support_area").c_str(), iRun, layer_id, layer.print_z
 #endif // SLIC3R_DEBUG
@@ -2575,17 +2748,18 @@ static inline std::pair<Polygons, Polygons> project_support_to_grid(const Layer 
 #ifdef SLIC3R_DEBUG
             Slic3r::SVG::export_expolygons(
                 debug_out_path("support-layer_support_area-gridded-%s-%d-%lf.svg", debug_name, iRun, layer.print_z),
-                union_ex(out.first));
+                union_ex(out.support));
 #endif /* SLIC3R_DEBUG */
         });
 
     // 2) Support polygons will be projected down. To keep the interface and base layers from growing, return a contour a tiny bit smaller than the grid cells.
-    task_group_inner.run([&grid_params, &support_grid_pattern, &out
+    if (! preserve_projection_shape)
+        task_group_inner.run([&grid_params, &support_grid_pattern, &out
 #ifdef SLIC3R_DEBUG 
-        , &layer, layer_id, &overhangs_projection, &trimming, iRun, debug_name
+            , &layer, layer_id, &overhangs_projection, &trimming, iRun, debug_name
 #endif /* SLIC3R_DEBUG */
-    ] {
-            out.second = support_grid_pattern.extract_support(grid_params.expansion_to_propagate, true
+        ] {
+            out.gridded_projection = support_grid_pattern.extract_support(grid_params.expansion_to_propagate, true
 #ifdef SLIC3R_DEBUG
                 , "support_projection", iRun, layer_id, layer.print_z
 #endif // SLIC3R_DEBUG
@@ -2593,18 +2767,106 @@ static inline std::pair<Polygons, Polygons> project_support_to_grid(const Layer 
 #ifdef SLIC3R_DEBUG
             Slic3r::SVG::export_expolygons(
                 debug_out_path("support-projection_new-gridded-%d-%lf.svg", iRun, layer.print_z),
-                union_ex(out.second));
+                union_ex(out.gridded_projection));
 #endif /* SLIC3R_DEBUG */
 #ifdef SLIC3R_DEBUG
             SVG::export_expolygons(debug_out_path("support-projection_new-gridded-%d-%lf.svg", iRun, layer.print_z),
                 { { { union_ex(trimming) },                             { "trimming",               "gray", 0.5f } },
                     { { union_safety_offset_ex(overhangs_projection) }, { "overhangs_projection",   "blue", 0.5f } },
-                    { { union_safety_offset_ex(out.second) },           { "projection_new", "red",  "black", "", scaled<coord_t>(0.1f), 0.5f } } });
+                    { { union_safety_offset_ex(out.gridded_projection) }, { "projection_new", "red", "black", "", scaled<coord_t>(0.1f), 0.5f } } });
 #endif /* SLIC3R_DEBUG */
         });
 
     task_group_inner.wait();
+    out.raw_projection = std::move(overhangs_projection);
     return out;
+}
+
+// Conical support is applied while support is projected downwards: each lower
+// slice is offset from the slice above according to the configured angle. Keep
+// features below the minimum width unchanged so shrinking a support column
+// cannot make a narrow island disappear.
+static Polygons apply_conical_support_offset(
+    const Polygons &polygons,
+    coordf_t        layer_delta_z,
+    coordf_t        angle_degrees,
+    coordf_t        minimum_width,
+    coordf_t        maximum_column_width,
+    coord_t         support_extrusion_width)
+{
+    if (polygons.empty() || layer_delta_z <= 0. || angle_degrees == 0.)
+        return polygons;
+
+    const coordf_t bounded_angle = std::clamp(angle_degrees, coordf_t(-89.), coordf_t(89.));
+    const float offset_scaled = float(scale_(-std::tan(Geometry::deg2rad(bounded_angle)) * layer_delta_z));
+    auto taper = [offset_scaled, minimum_width](const Polygons &input) {
+        Polygons tapered = offset(input, offset_scaled);
+        if (offset_scaled >= 0.f || minimum_width <= 0.)
+            return tapered;
+
+        const float half_minimum_width = float(scale_(0.5 * minimum_width));
+        // A feature must have room for both this layer's erosion and the
+        // requested minimum width. Otherwise preserve it unchanged instead of
+        // allowing a large per-layer offset to erase or undershoot it.
+        const float preservation_radius = half_minimum_width - offset_scaled;
+        Polygons inset = offset(input, -preservation_radius);
+        // The tiny extra expansion avoids retaining boundary slivers produced
+        // by the two inverse offsets.
+        Polygons small_parts = diff(input, offset(inset, preservation_radius + 20.f));
+        polygons_append(tapered, std::move(small_parts));
+        return union_(tapered);
+    };
+
+    if (offset_scaled >= 0.f || maximum_column_width <= minimum_width)
+        return taper(polygons);
+
+    // Never subdivide below one printable support extrusion. Also cap the
+    // number of clipping cells per component so malformed or hand-edited
+    // profiles cannot make slicing time grow without bound.
+    const coord_t maximum_width_scaled = std::max(coord_t(scale_(maximum_column_width)), support_extrusion_width);
+    if (maximum_width_scaled <= 0)
+        return taper(polygons);
+
+    static constexpr size_t max_column_cells = 4096;
+
+    Polygons tapered;
+    for (const ExPolygon &component : union_ex(polygons)) {
+        const BoundingBox bbox = get_extents(component);
+        const Point       size = bbox.size();
+        size_t columns_x = std::max<size_t>(1, (size.x() + maximum_width_scaled - 1) / maximum_width_scaled);
+        size_t columns_y = std::max<size_t>(1, (size.y() + maximum_width_scaled - 1) / maximum_width_scaled);
+        if (columns_x > max_column_cells / columns_y) {
+            const double ratio = double(columns_x) / double(columns_y);
+            const size_t capped_x = std::clamp<size_t>(
+                size_t(std::sqrt(double(max_column_cells) * ratio)), 1, max_column_cells);
+            columns_x = std::min(columns_x, capped_x);
+            columns_y = std::min(columns_y, std::max<size_t>(1, max_column_cells / columns_x));
+        }
+        const Polygons component_polygons = to_polygons(component);
+
+        if (columns_x == 1 && columns_y == 1) {
+            polygons_append(tapered, taper(component_polygons));
+            continue;
+        }
+
+        // Divide the component evenly so edge columns cannot become narrow
+        // remnants. Once tapered, the cells are disconnected and retain their
+        // identity naturally while they continue toward the build plate.
+        for (size_t y = 0; y < columns_y; ++ y) {
+            const coord_t y0 = bbox.min.y() + coord_t(int64_t(size.y()) * int64_t(y) / int64_t(columns_y));
+            const coord_t y1 = bbox.min.y() + coord_t(int64_t(size.y()) * int64_t(y + 1) / int64_t(columns_y));
+            for (size_t x = 0; x < columns_x; ++ x) {
+                const coord_t x0 = bbox.min.x() + coord_t(int64_t(size.x()) * int64_t(x) / int64_t(columns_x));
+                const coord_t x1 = bbox.min.x() + coord_t(int64_t(size.x()) * int64_t(x + 1) / int64_t(columns_x));
+                const Polygon cell = BoundingBox(Point(x0, y0), Point(x1, y1)).polygon();
+                const Polygons clipped = intersection(component_polygons, cell);
+                if (! clipped.empty())
+                    polygons_append(tapered, taper(clipped));
+            }
+        }
+    }
+
+    return union_(tapered);
 }
 
 // Generate bottom contact layers supporting the top contact layers.
@@ -2626,6 +2888,7 @@ SupportGeneratorLayersPtr PrintObjectSupportMaterial::bottom_contact_layers_and_
     //const auto   expansion_to_slice = m_support_material_flow.scaled_spacing() / 2 + 25;
     const SupportGridParams grid_params(*m_object_config, m_support_params.support_material_flow);
     const bool buildplate_only = ! buildplate_covered.empty();
+    const bool has_belt_floor  = std::abs(m_slicing_params.belt_floor_shear_factor) > EPSILON;
 
     // Allocate empty surface areas, one per object layer.
     layer_support_areas.assign(object.total_layer_count(), Polygons());
@@ -2638,13 +2901,33 @@ SupportGeneratorLayersPtr PrintObjectSupportMaterial::bottom_contact_layers_and_
     // Sum of unsupported contact areas above the current layer.print_z.
     Polygons  overhangs_projection;
     // Sum of unsupported enforcer contact areas above the current layer.print_z.
-    // Only used if "supports on build plate only" is enabled and both automatic and support enforcers are enabled.
+    // Enforcers are projected separately only when support may rest on the model.
     Polygons  enforcers_projection;
+    const bool conical_support = m_object_config->enable_support.value &&
+                                 m_object_config->support_style.value == smsConical &&
+                                 m_object_config->support_conical_angle.value != 0.;
     // Last top contact layer visited when collecting the projection of contact areas.
     int       contact_idx = int(top_contacts.size()) - 1;
     for (int layer_id = int(object.total_layer_count()) - 2; layer_id >= 0; -- layer_id) {
         BOOST_LOG_TRIVIAL(trace) << "Support generator - bottom_contact_layers - layer " << layer_id;
         const Layer &layer = *object.get_layer(layer_id);
+        if (conical_support) {
+            const coordf_t layer_delta_z = object.get_layer(layer_id + 1)->print_z - layer.print_z;
+            if (! overhangs_projection.empty())
+                overhangs_projection = apply_conical_support_offset(
+                    overhangs_projection, layer_delta_z,
+                    m_object_config->support_conical_angle.value,
+                    m_object_config->support_conical_min_width.value,
+                    m_object_config->support_conical_max_column_width.value,
+                    m_support_params.support_material_flow.scaled_width());
+            if (! enforcers_projection.empty())
+                enforcers_projection = apply_conical_support_offset(
+                    enforcers_projection, layer_delta_z,
+                    m_object_config->support_conical_angle.value,
+                    m_object_config->support_conical_min_width.value,
+                    m_object_config->support_conical_max_column_width.value,
+                    m_support_params.support_material_flow.scaled_width());
+        }
         // Collect projections of all contact areas above or at the same level as this top surface.
 #ifdef SLIC3R_DEBUG
         Polygons polygons_new;
@@ -2664,10 +2947,11 @@ SupportGeneratorLayersPtr PrintObjectSupportMaterial::bottom_contact_layers_and_
             if (top_contact.enforcer_polygons)
                 polygons_append(enforcers_new, offset(*top_contact.enforcer_polygons, SCALED_EPSILON));
 #else
-            // Consume the contact_polygons. The contact polygons are already expanded into a grid form, and they are a tiny bit smaller
-            // than the grid cells.
-            polygons_append(polygons_new,  std::move(*top_contact.contact_polygons));
-            if (top_contact.enforcer_polygons)
+            // Consume the contact_polygons. They are a tiny bit smaller than the printed contact contour
+            // (the grid cells, or for conical support the snug contour), leaving a small removal ledge.
+            polygons_append(polygons_new, std::move(*top_contact.contact_polygons));
+            // With "on build plate only", enforcer contacts are already trimmed like automatic ones and travel with them.
+            if (! buildplate_only && top_contact.enforcer_polygons)
                 polygons_append(enforcers_new, std::move(*top_contact.enforcer_polygons));
 #endif
             // These are the overhang surfaces. They are touching the object and they are not expanded away from the object.
@@ -2686,8 +2970,9 @@ SupportGeneratorLayersPtr PrintObjectSupportMaterial::bottom_contact_layers_and_
         tbb::task_group task_group;
         const Polygons &overhangs_for_bottom_contacts = buildplate_only ? enforcers_projection_raw : overhangs_projection_raw;
         if (! overhangs_for_bottom_contacts.empty())
-            // Find the bottom contact layers above the top surfaces of this layer.
-            task_group.run([this, &object, &layer, &top_contacts, contact_idx, &layer_storage, &layer_support_areas, &bottom_contacts, &overhangs_for_bottom_contacts
+            // Find the bottom contact layers above the top surfaces of this layer,
+            // and also detect belt floor contacts if belt mode is active.
+            task_group.run([this, &object, &layer, &top_contacts, contact_idx, &layer_storage, &layer_support_areas, &bottom_contacts, &overhangs_for_bottom_contacts, has_belt_floor
     #ifdef SLIC3R_DEBUG
                 , iRun, &polygons_new
     #endif // SLIC3R_DEBUG
@@ -2701,6 +2986,15 @@ SupportGeneratorLayersPtr PrintObjectSupportMaterial::bottom_contact_layers_and_
                     );
                     if (layer_new)
                         bottom_contacts.push_back(layer_new);
+                    // Belt floor phantom surface: detect where support meets the belt plane.
+                    if (has_belt_floor) {
+                        SupportGeneratorLayer *belt_layer = detect_belt_floor_bottom_contacts(
+                            m_slicing_params, m_support_params, *m_print_config, object,
+                            layer, top_contacts, contact_idx, layer_storage,
+                            layer_support_areas, overhangs_for_bottom_contacts);
+                        if (belt_layer)
+                            bottom_contacts.push_back(belt_layer);
+                    }
                 });
 
         Polygons &layer_support_area = layer_support_areas[layer_id];
@@ -2711,13 +3005,18 @@ SupportGeneratorLayersPtr PrintObjectSupportMaterial::bottom_contact_layers_and_
 #ifdef SLIC3R_DEBUG 
             , iRun, layer_id
 #endif /* SLIC3R_DEBUG */
-            ] {
+            , conical_support] {
                 // buildplate_covered[layer_id] will be consumed here.
-                std::tie(layer_support_area, overhangs_projection) = project_support_to_grid(layer, grid_params, overhangs_projection_raw, layer_buildplate_covered
+                ProjectedSupport projected = project_support_to_grid(
+                    layer, grid_params, overhangs_projection_raw, layer_buildplate_covered, conical_support
 #ifdef SLIC3R_DEBUG 
                     , iRun, layer_id, "general"
 #endif /* SLIC3R_DEBUG */
                 );
+                layer_support_area = std::move(projected.support);
+                overhangs_projection = conical_support ?
+                    std::move(projected.raw_projection) :
+                    std::move(projected.gridded_projection);
                 // When propagating support areas downwards, stop propagating the support column if it becomes too thin to be printable.
                 //overhangs_projection = opening(overhangs_projection, column_propagation_filtering_radius);
             });
@@ -2729,15 +3028,37 @@ SupportGeneratorLayersPtr PrintObjectSupportMaterial::bottom_contact_layers_and_
 #ifdef SLIC3R_DEBUG 
                 , iRun, layer_id
 #endif /* SLIC3R_DEBUG */
-            ]{
-                std::tie(layer_support_area_enforcers, enforcers_projection) = project_support_to_grid(layer, grid_params, enforcers_projection_raw, nullptr
+            , conical_support]{
+                ProjectedSupport projected = project_support_to_grid(
+                    layer, grid_params, enforcers_projection_raw, nullptr, conical_support
 #ifdef SLIC3R_DEBUG 
                     , iRun, layer_id, "enforcers"
 #endif /* SLIC3R_DEBUG */
                 );
+                layer_support_area_enforcers = std::move(projected.support);
+                enforcers_projection = conical_support ?
+                    std::move(projected.raw_projection) :
+                    std::move(projected.gridded_projection);
             });
 
         task_group.wait();
+
+        // Belt floor: clip projections and support areas so support doesn't
+        // propagate below the belt plane.
+        if (has_belt_floor) {
+            Polygons valid_region = belt_floor_valid_region_polygon(
+                m_slicing_params, *m_print_config, object, layer.print_z);
+            if (! valid_region.empty()) {
+                if (! overhangs_projection.empty())
+                    overhangs_projection = intersection(overhangs_projection, valid_region);
+                if (! enforcers_projection.empty())
+                    enforcers_projection = intersection(enforcers_projection, valid_region);
+                if (! layer_support_area.empty())
+                    layer_support_area = intersection(layer_support_area, valid_region);
+                if (! layer_support_area_enforcers.empty())
+                    layer_support_area_enforcers = intersection(layer_support_area_enforcers, valid_region);
+            }
+        }
 
         if (! layer_support_area_enforcers.empty()) {
             if (layer_support_area.empty())
@@ -2749,6 +3070,7 @@ SupportGeneratorLayersPtr PrintObjectSupportMaterial::bottom_contact_layers_and_
 
     std::reverse(bottom_contacts.begin(), bottom_contacts.end());
     trim_support_layers_by_object(object, bottom_contacts, m_slicing_params.gap_support_object, m_slicing_params.gap_object_support, m_support_params.gap_xy);
+    trim_support_layers_by_belt_floor(m_slicing_params, *m_print_config, object, bottom_contacts);
     return bottom_contacts;
 }
 
@@ -2934,10 +3256,25 @@ SupportGeneratorLayersPtr PrintObjectSupportMaterial::raft_and_intermediate_supp
                 // This is a top interface layer, which does not have a height assigned yet. Do it now.
                 assert(extr2->height == 0.);
                 assert(extr1z > m_slicing_params.first_print_layer_height - EPSILON);
+                if (m_slicing_params.use_extruder_layer_heights)
+                    step = std::min(dist, double(m_support_params.support_material_interface_flow.height()));
                 extr2->height = step;
                 extr2->bottom_z = extr2z = extr2->print_z - step;
-                if (-- n_layers_extra == 0)
+                if (m_slicing_params.use_extruder_layer_heights ? extr2z <= extr1z + EPSILON : --n_layers_extra == 0)
                     continue;
+            }
+            if (m_slicing_params.use_extruder_layer_heights) {
+                const auto steps = extruder_support_layer_steps(extr2z - extr1z,
+                    m_slicing_params.max_suport_layer_height, m_support_params.support_layer_height_min);
+                double z = extr1z;
+                for (double height : steps) {
+                    SupportGeneratorLayer &layer_new = layer_storage.allocate(SupporLayerType::Intermediate);
+                    layer_new.bottom_z = z;
+                    layer_new.height = height;
+                    layer_new.print_z = z += height;
+                    intermediate_layers.push_back(&layer_new);
+                }
+                continue;
             }
             coordf_t extr2z_large_steps = extr2z;
             // Take the largest allowed step in the Z axis until extr2z_large_steps is reached.
@@ -3122,6 +3459,31 @@ void PrintObjectSupportMaterial::generate_base_layers(
 #endif /* SLIC3R_DEBUG */
 
     this->trim_support_layers_by_object(object, intermediate_layers, m_slicing_params.gap_support_object, m_slicing_params.gap_object_support, m_support_params.gap_xy);
+    trim_support_layers_by_belt_floor(m_slicing_params, *m_print_config, object, intermediate_layers);
+}
+
+// Belt printer: trim support layer polygons by the belt floor plane.
+// For each support layer, computes the belt floor half-plane at that layer's print_z
+// and subtracts it from the support polygons. This follows the same diff() pattern
+// as trim_support_layers_by_object() so that interface layers derived from trimmed
+// intermediates automatically inherit the belt floor trimming.
+static void trim_support_layers_by_belt_floor(
+    const SlicingParameters          &slicing_params,
+    const PrintConfig                &print_config,
+    const PrintObject                &object,
+    SupportGeneratorLayersPtr        &support_layers)
+{
+    BeltFloorContext ctx;
+    if (!ctx.init(slicing_params, print_config))
+        return;
+
+    tbb::parallel_for(tbb::blocked_range<size_t>(0, support_layers.size()),
+        [&](const tbb::blocked_range<size_t> &range) {
+            for (size_t i = range.begin(); i < range.end(); ++i)
+                if (support_layers[i])
+                    support_layers[i]->polygons = diff(support_layers[i]->polygons,
+                                                       ctx.surface_polygon(support_layers[i]->print_z));
+        });
 }
 
 void PrintObjectSupportMaterial::trim_support_layers_by_object(

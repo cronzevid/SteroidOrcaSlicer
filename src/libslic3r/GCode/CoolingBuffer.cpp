@@ -1,12 +1,28 @@
 #include "../GCode.hpp"
+#include "../LocalesUtils.hpp"
+#include "libslic3r/Extruder.hpp"
+#include "libslic3r/Point.hpp"
+#include "libslic3r/libslic3r.h"
+#include "libslic3r/Circle.hpp"
 #include "CoolingBuffer.hpp"
+#include <algorithm>
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/algorithm/string/replace.hpp>
 #include <boost/log/trivial.hpp>
+#include <cstddef>
+#include <cstdlib>
+#include <cmath>
+#include <charconv>
+#include <cstring>
+#include <cstdio>
 #include <iostream>
 #include <float.h>
+#include <string>
+#include <string_view>
 #include <system_error>
 #include <unordered_map>
+#include <vector>
+#include <utility>
 
 #if 0
     #define DEBUG
@@ -15,10 +31,13 @@
 #endif
 
 #include <assert.h>
+#include "libslic3r/Config.hpp"
+#include "libslic3r/GCodeWriter.hpp"
+#include "libslic3r/PrintConfig.hpp"
 
 namespace Slic3r {
 
-CoolingBuffer::CoolingBuffer(GCode &gcodegen) : m_config(gcodegen.config()), m_toolchange_prefix(gcodegen.writer().toolchange_prefix()), m_current_extruder(0)
+CoolingBuffer::CoolingBuffer(GCode &gcodegen) : m_config(gcodegen.config()), m_gcodegen(gcodegen), m_toolchange_prefix(gcodegen.writer().toolchange_prefix()), m_current_extruder(0), m_current_nozzle(0)
 {
     this->reset(gcodegen.writer().get_position());
 
@@ -28,20 +47,32 @@ CoolingBuffer::CoolingBuffer(GCode &gcodegen) : m_config(gcodegen.config()), m_t
         m_num_extruders = std::max(ex.id() + 1, m_num_extruders);
         m_extruder_ids.emplace_back(ex.id());
     }
+
 }
 
 void CoolingBuffer::reset(const Vec3d &position)
 {
+    m_belt_band_active = false;
     // BBS: add I and J axis to store center of arc
     m_current_pos.assign(7, 0.f);
     m_current_pos[0] = float(position.x());
     m_current_pos[1] = float(position.y());
     m_current_pos[2] = float(position.z());
-    m_current_pos[4] = float(m_config.travel_speed.value);
+    m_current_pos[4] = float(m_config.travel_speed.get_at(m_current_nozzle));
     m_fan_speed = -1;
     m_additional_fan_speed = -1;
     m_current_fan_speed = -1;
 }
+
+// One G-code move of a ";_EXTRUDE_SET_SPEED" block, kept for the Consistent surface transition.
+struct CoolingMoveSegment
+{
+    // Start and end of the G-code line at the G-code snippet.
+    size_t  line_start;
+    size_t  line_end;
+    // XY Euclidian length of the move.
+    float   length;
+};
 
 struct CoolingLine
 {
@@ -71,20 +102,29 @@ struct CoolingLine
         // ORCA: Add support for ironing fan speed control
         TYPE_IRONING_FAN_START         = 1 << 19,
         TYPE_IRONING_FAN_END           = 1 << 20,
+        // Belt printers: extrusions within the first-layer band above the belt.
+        TYPE_BELT_BAND_START           = 1 << 21,
+        TYPE_BELT_BAND_END             = 1 << 22,
+        TYPE_EXTERNAL_BRIDGE_FAN_START = 1 << 23,
+        TYPE_EXTERNAL_BRIDGE_FAN_END   = 1 << 24,
         // Orca: wave-overhang fan speed override. The fan % is encoded inline in the
         // marker (e.g. ";_WAVE_OVERHANG_FAN_START 100") so CoolingBuffer doesn't need
         // region-config access. Parsed in parse_lines_and_collect_stats().
-        TYPE_WAVE_OVERHANG_FAN_START   = 1 << 21,
-        TYPE_WAVE_OVERHANG_FAN_END     = 1 << 22,
+        TYPE_WAVE_OVERHANG_FAN_START   = 1 << 25,
+        TYPE_WAVE_OVERHANG_FAN_END     = 1 << 26,
+        // The end of a slowed down extrusion, which keeps its original feedrate (Consistent surface transition).
+        TYPE_TRANSITION_TAIL           = 1 << 27,
+        // The first inner wall, protected from the slow down together with the external perimeters (Consistent surface).
+        TYPE_FIRST_INTERNAL_PERIMETER  = 1 << 28,
     };
 
     CoolingLine(unsigned int type, size_t  line_start, size_t  line_end) :
         type(type), line_start(line_start), line_end(line_end),
-        length(0.f), feedrate(0.f), time(0.f), time_max(0.f), slowdown(false) {}
+        length(0.f), feedrate(0.f), time(0.f), time_max(0.f), slowdown(false), overhang_degree(0) {}
 
     bool adjustable(bool slowdown_external_perimeters) const {
         return (this->type & TYPE_ADJUSTABLE) &&
-               (! (this->type & TYPE_EXTERNAL_PERIMETER) || slowdown_external_perimeters) &&
+               (! (this->type & (TYPE_EXTERNAL_PERIMETER | TYPE_FIRST_INTERNAL_PERIMETER)) || slowdown_external_perimeters) &&
                this->time < this->time_max;
     }
 
@@ -113,6 +153,11 @@ struct CoolingLine
     // -1 = no override). Pre-existing single-value markers parse with aux = -1.
     int     wave_overhang_fan_percent     = -1;
     int     wave_overhang_aux_fan_percent = -1;
+    int     overhang_degree;
+    // Moves of the extrusion, only collected for the Consistent surface logic.
+    std::vector<CoolingMoveSegment> move_segments;
+    // TYPE_TRANSITION_TAIL: start of the G-code line holding the original feedrate of the extrusion.
+    size_t  feedrate_line_start = 0;
 };
 
 // Calculate the required per extruder time stretches.
@@ -193,13 +238,14 @@ struct PerExtruderAdjustments
     // Sort the lines, adjustable first, higher feedrate first.
     // Used by non-proportional slow down.
     void sort_lines_by_decreasing_feedrate() {
-        std::sort(lines.begin(), lines.end(), [](const CoolingLine &l1, const CoolingLine &l2) {
-            bool adj1 = l1.adjustable();
-            bool adj2 = l2.adjustable();
+        const bool slowdown_external = ! protect_external;
+        std::sort(lines.begin(), lines.end(), [slowdown_external](const CoolingLine &l1, const CoolingLine &l2) {
+            bool adj1 = l1.adjustable(slowdown_external);
+            bool adj2 = l2.adjustable(slowdown_external);
             return (adj1 == adj2) ? l1.feedrate > l2.feedrate : adj1;
         });
         for (n_lines_adjustable = 0;
-            n_lines_adjustable < lines.size() && this->lines[n_lines_adjustable].adjustable();
+            n_lines_adjustable < lines.size() && this->lines[n_lines_adjustable].adjustable(! protect_external);
             ++ n_lines_adjustable);
         time_non_adjustable = 0.f;
         for (size_t i = n_lines_adjustable; i < lines.size(); ++ i)
@@ -248,6 +294,59 @@ struct PerExtruderAdjustments
     float                       slow_down_min_speed     = 0.f;
     
     bool                        dont_slow_down_outer_wall = false;
+    // Consistent surface slowdown logic: the external perimeters are excluded from the slow down
+    // until all the other extrusions are slowed down to their minimum speed.
+    bool                        consistent_surface = false;
+    // Set while the external perimeters are protected from the slow down (see calculate_layer_slowdown()).
+    bool                        protect_external   = false;
+    // Consistent surface: length of the end of the slowed down extrusions, which keeps the original feedrate.
+    float                       transition_distance = 0.f;
+
+    // Keep the last tail_length mm of the adjustable extrusions (the external perimeters excluded) at the original
+    // feedrate. Whole moves are kept, so the kept length is at most tail_length. An extrusion, which is only
+    // partially kept, is split into the slowed down part and a non-adjustable TYPE_TRANSITION_TAIL line.
+    // Must be called before the lines are sorted and any slow down is applied.
+    void create_transition_tail(float tail_length) {
+        if (tail_length <= 0.f)
+            return;
+        std::vector<CoolingLine> tails;
+        float remaining = tail_length;
+        for (auto it = lines.rbegin(); it != lines.rend() && remaining > 0.f; ++ it) {
+            CoolingLine &line = *it;
+            if (! (line.type & CoolingLine::TYPE_ADJUSTABLE) || (line.type & (CoolingLine::TYPE_EXTERNAL_PERIMETER | CoolingLine::TYPE_FIRST_INTERNAL_PERIMETER)) ||
+                ! line.adjustable() || line.move_segments.empty() || line.feedrate <= 0.f)
+                continue;
+            size_t first_tail = line.move_segments.size();
+            float  tail_len   = 0.f;
+            while (first_tail > 0 && tail_len + line.move_segments[first_tail - 1].length <= remaining) {
+                -- first_tail;
+                tail_len += line.move_segments[first_tail].length;
+            }
+            if (first_tail == 0) {
+                // The whole extrusion is kept at the original feedrate.
+                line.time_max = line.time;
+                remaining    -= tail_len;
+            } else {
+                if (first_tail < line.move_segments.size() && tail_len > 0.f) {
+                    const CoolingMoveSegment &segment = line.move_segments[first_tail];
+                    CoolingLine tail(CoolingLine::TYPE_G1 | CoolingLine::TYPE_TRANSITION_TAIL, segment.line_start, segment.line_end);
+                    tail.feedrate_line_start = line.line_start;
+                    tail.length   = tail_len;
+                    tail.feedrate = line.feedrate;
+                    tail.time     = tail.time_max = tail_len / line.feedrate;
+                    line.length  -= tail_len;
+                    line.time     = line.length / line.feedrate;
+                    line.time_max = (slow_down_min_speed == 0.f) ? FLT_MAX : std::max(line.time, line.length / slow_down_min_speed);
+                    line.move_segments.resize(first_tail);
+                    tails.emplace_back(std::move(tail));
+                }
+                // Only a part of this extrusion fits into the transition, nothing more is kept.
+                break;
+            }
+        }
+        for (CoolingLine &tail : tails)
+            lines.emplace_back(std::move(tail));
+    }
 
 
     // Parsed lines.
@@ -359,6 +458,9 @@ std::vector<PerExtruderAdjustments> CoolingBuffer::parse_layer_gcode(const std::
         adj.slow_down_min_speed           = float(m_config.slow_down_min_speed.get_at(extruder_id));
         // ORCA: To enable dont slow down external perimeters feature per filament (extruder)
         adj.dont_slow_down_outer_wall   = m_config.dont_slow_down_outer_wall.get_at(extruder_id);
+        adj.consistent_surface          = m_config.cooling_slowdown_logic.get_at(extruder_id) == cslConsistentSurface;
+        if (adj.consistent_surface)
+            adj.transition_distance     = float(m_config.cooling_perimeter_transition_distance.get_at(extruder_id));
         map_extruder_to_per_extruder_adjustment[extruder_id] = i;
     }
 
@@ -405,13 +507,13 @@ std::vector<PerExtruderAdjustments> CoolingBuffer::parse_layer_gcode(const std::
                 if (*c == 0 || *c == ';')
                     break;
 
-                assert(is_decimal_separator_point()); // for atof
                 //BBS: Parse the axis.
                 size_t axis = (*c >= 'X' && *c <= 'Z') ? (*c - 'X') :
                               (*c == 'E') ? 3 : (*c == 'F') ? 4 :
                               (*c == 'I') ? 5 : (*c == 'J') ? 6 : size_t(-1);
                 if (axis != size_t(-1)) {
-                    new_pos[axis] = float(atof(++c));
+                    ++ c;
+                    new_pos[axis] = float(atof_decimal_point(std::string_view(c, sline.data() + sline.size() - c)));
                     if (axis == 4) {
                         // Convert mm/min to mm/sec.
                         new_pos[4] /= 60.f;
@@ -430,6 +532,8 @@ std::vector<PerExtruderAdjustments> CoolingBuffer::parse_layer_gcode(const std::
             bool wipe               = boost::contains(sline, ";_WIPE");
             if (external_perimeter)
                 line.type |= CoolingLine::TYPE_EXTERNAL_PERIMETER;
+            else if (boost::contains(sline, ";_INTERNAL_PERIMETER1"))
+                line.type |= CoolingLine::TYPE_FIRST_INTERNAL_PERIMETER;
             if (wipe)
                 line.type |= CoolingLine::TYPE_WIPE;
 
@@ -483,6 +587,10 @@ std::vector<PerExtruderAdjustments> CoolingBuffer::parse_layer_gcode(const std::
                 line.time_max = line.time;
                 if ((line.type & CoolingLine::TYPE_ADJUSTABLE) || active_speed_modifier != size_t(-1))
                     line.time_max = (adjustment->slow_down_min_speed == 0.f) ? FLT_MAX : std::max(line.time, line.length / adjustment->slow_down_min_speed);
+                if (adjustment->consistent_surface && (line.type & CoolingLine::TYPE_ADJUSTABLE) &&
+                    (line.type & (CoolingLine::TYPE_G1 | CoolingLine::TYPE_G2 | CoolingLine::TYPE_G3)))
+                    // The first move of the extrusion.
+                    line.move_segments.push_back({ line.line_start, line.line_end, line.length });
                 // BBS: add G2 and G3 support
                 if (active_speed_modifier < adjustment->lines.size() && ((line.type & CoolingLine::TYPE_G1) ||
                                                                          (line.type & CoolingLine::TYPE_G2) ||
@@ -491,6 +599,8 @@ std::vector<PerExtruderAdjustments> CoolingBuffer::parse_layer_gcode(const std::
                     assert((line.type & CoolingLine::TYPE_HAS_F) == 0);
                     CoolingLine &sm = adjustment->lines[active_speed_modifier];
                     assert(sm.feedrate > 0.f);
+                    if (adjustment->consistent_surface)
+                        sm.move_segments.push_back({ line.line_start, line.line_end, line.length });
                     sm.length   += line.length;
                     sm.time     += line.time;
                     if (sm.time_max != FLT_MAX) {
@@ -528,6 +638,7 @@ std::vector<PerExtruderAdjustments> CoolingBuffer::parse_layer_gcode(const std::
             }
         } else if (boost::starts_with(sline, ";_OVERHANG_FAN_START")) {
             line.type = CoolingLine::TYPE_OVERHANG_FAN_START;
+            line.overhang_degree = std::stoi(sline.substr(sline.find('@') + 1));
         } else if (boost::starts_with(sline, ";_OVERHANG_FAN_END")) {
             line.type = CoolingLine::TYPE_OVERHANG_FAN_END;
         } else if (boost::starts_with(sline, ";_WAVE_OVERHANG_FAN_START")) {
@@ -560,6 +671,10 @@ std::vector<PerExtruderAdjustments> CoolingBuffer::parse_layer_gcode(const std::
             line.type = CoolingLine::TYPE_INTERNAL_BRIDGE_FAN_START;
         } else if (boost::starts_with(sline, ";_INTERNAL_BRIDGE_FAN_END")) { // ORCA: Add support for separate internal bridge fan speed control
             line.type = CoolingLine::TYPE_INTERNAL_BRIDGE_FAN_END;
+        } else if (boost::starts_with(sline, ";_EXTERNAL_BRIDGE_FAN_START")) { // ORCA: Add support for separate external bridge fan speed control
+            line.type = CoolingLine::TYPE_EXTERNAL_BRIDGE_FAN_START;
+        } else if (boost::starts_with(sline, ";_EXTERNAL_BRIDGE_FAN_END")){  // ORCA: Add support for separate external bridge fan speed control
+            line.type = CoolingLine::TYPE_EXTERNAL_BRIDGE_FAN_END;
         } else if (boost::starts_with(sline, ";_SUPP_INTERFACE_FAN_START")) {
             line.type = CoolingLine::TYPE_SUPPORT_INTERFACE_FAN_START;
         } else if (boost::starts_with(sline, ";_SUPP_INTERFACE_FAN_END")) {
@@ -568,15 +683,18 @@ std::vector<PerExtruderAdjustments> CoolingBuffer::parse_layer_gcode(const std::
             line.type = CoolingLine::TYPE_IRONING_FAN_START;
         } else if (boost::starts_with(sline, ";_IRONING_FAN_END")) { // ORCA: Add support for ironing fan speed control
             line.type = CoolingLine::TYPE_IRONING_FAN_END;
+        } else if (boost::starts_with(sline, ";_BELT_BAND_START")) {
+            line.type = CoolingLine::TYPE_BELT_BAND_START;
+        } else if (boost::starts_with(sline, ";_BELT_BAND_END")) {
+            line.type = CoolingLine::TYPE_BELT_BAND_END;
         } else if (boost::starts_with(sline, "G4 ")) {
             // Parse the wait time.
             line.type = CoolingLine::TYPE_G4;
             size_t pos_S = sline.find('S', 3);
             size_t pos_P = sline.find('P', 3);
-            assert(is_decimal_separator_point()); // for atof
             line.time = line.time_max = float(
-                (pos_S > 0) ? atof(sline.c_str() + pos_S + 1) :
-                (pos_P > 0) ? atof(sline.c_str() + pos_P + 1) * 0.001 : 0.);
+                (pos_S > 0) ? atof_decimal_point(sline.c_str() + pos_S + 1) :
+                (pos_P > 0) ? atof_decimal_point(sline.c_str() + pos_P + 1) * 0.001 : 0.);
         } else if (boost::starts_with(sline, ";_FORCE_RESUME_FAN_SPEED")) {
             line.type = CoolingLine::TYPE_FORCE_RESUME_FAN;
         }
@@ -636,10 +754,10 @@ static inline void extruder_range_slow_down_non_proportional(
                 // and the minimum speed is set to zero.
                 float time_adjustable = 0.f;
                 for (auto it = adj; it != by_min_print_speed.end(); ++ it)
-                    time_adjustable += (*it)->adjustable_time(true);
+                    time_adjustable += (*it)->adjustable_time(! (*it)->protect_external);
                 float rate = (time_adjustable + time_stretch) / time_adjustable;
                 for (auto it = adj; it != by_min_print_speed.end(); ++ it)
-                    (*it)->slow_down_proportional(rate, true);
+                    (*it)->slow_down_proportional(rate, ! (*it)->protect_external);
                 return;
             } else {
                 float feedrate_limit = std::max(feedrate_next, (*adj)->slow_down_min_speed);
@@ -684,6 +802,8 @@ float CoolingBuffer::calculate_layer_slowdown(std::vector<PerExtruderAdjustments
     // Collect total print time of non-adjustable extruders.
     float elapsed_time_total0 = 0.f;
     for (PerExtruderAdjustments &adj : per_extruder_adjustments) {
+        if (adj.consistent_surface && adj.cooling_slow_down_enabled)
+            adj.create_transition_tail(adj.transition_distance);
         // Curren total time for this extruder.
         adj.time_total  = adj.elapsed_time_total();
         // Maximum time for this extruder, when all extrusion moves are slowed down to min_extrusion_speed.
@@ -711,17 +831,49 @@ float CoolingBuffer::calculate_layer_slowdown(std::vector<PerExtruderAdjustments
             // The current total time is above the minimum threshold of the rest of the extruders, don't adjust anything.
         } else {
             // Adjust this and all the following (higher m_config.slow_down_layer_time) extruders.
-            // Sum maximum slow down time as if everything was slowed down including the external perimeters.
+            // Consistent surface: the external perimeters of the extruders using it are excluded from the first pass.
+            bool consistent_surface = false;
+            for (auto it = cur_begin; it != by_slowdown_time.end(); ++ it) {
+                (*it)->protect_external = (*it)->consistent_surface;
+                consistent_surface     |= (*it)->protect_external;
+            }
+            if (consistent_surface)
+                for (auto it = cur_begin; it != by_slowdown_time.end(); ++ it)
+                    (*it)->sort_lines_by_decreasing_feedrate();
+            // Sum maximum slow down time as if everything was slowed down including the external perimeters,
+            // unless they are protected.
             float max_time = elapsed_time_total0;
             for (auto it = cur_begin; it != by_slowdown_time.end(); ++ it)
-                max_time += (*it)->time_maximum;
+                max_time += (*it)->protect_external ? (*it)->maximum_time_after_slowdown(false) : (*it)->time_maximum;
             if (max_time > slow_down_layer_time) {
                 extruder_range_slow_down_non_proportional(cur_begin, by_slowdown_time.end(), slow_down_layer_time - total);
+            } else if (consistent_surface) {
+                // The layer time cannot be reached without the external perimeters. Slow down everything else
+                // to the minimum speed and let the external perimeters take over the rest.
+                float total_protected = elapsed_time_total0;
+                float max_time_all    = elapsed_time_total0;
+                for (auto it = cur_begin; it != by_slowdown_time.end(); ++ it) {
+                    (*it)->slowdown_to_minimum_feedrate(! (*it)->protect_external);
+                    (*it)->protect_external = false;
+                    total_protected += (*it)->time_total;
+                    max_time_all    += (*it)->time_maximum;
+                }
+                if (max_time_all > slow_down_layer_time) {
+                    for (auto it = cur_begin; it != by_slowdown_time.end(); ++ it)
+                        (*it)->sort_lines_by_decreasing_feedrate();
+                    extruder_range_slow_down_non_proportional(cur_begin, by_slowdown_time.end(), slow_down_layer_time - total_protected);
+                } else {
+                    for (auto it = cur_begin; it != by_slowdown_time.end(); ++ it)
+                        (*it)->slowdown_to_minimum_feedrate(true);
+                }
             } else {
                 // Slow down to maximum possible.
                 for (auto it = cur_begin; it != by_slowdown_time.end(); ++ it)
                     (*it)->slowdown_to_minimum_feedrate(true);
             }
+            // The protection is only valid within this slow down pass.
+            for (auto it = cur_begin; it != by_slowdown_time.end(); ++ it)
+                (*it)->protect_external = false;
         }
         elapsed_time_total0 += adj.elapsed_time_total();
     }
@@ -761,8 +913,12 @@ std::string CoolingBuffer::apply_layer_cooldown(
     const unsigned int part_cooling_fan_min_pwm = static_cast<unsigned int>(std::max(0, m_config.part_cooling_fan_min_pwm.value));
     bool overhang_fan_control= false;
     int  overhang_fan_speed   = 0;
-    bool internal_bridge_fan_control= false; // ORCA: Add support for separate internal bridge fan speed control
-    int  internal_bridge_fan_speed   = 0; // ORCA: Add support for separate internal bridge fan speed control
+    int  overhang_fan_speed_max = 0;
+    int  overhang_fan_threshold = 0;
+    bool internal_bridge_fan_control = false; // ORCA: Add support for separate internal bridge fan speed control
+    int  internal_bridge_fan_speed   = 0;     // ORCA: Add support for separate internal bridge fan speed control
+    bool external_bridge_fan_control = false; // ORCA: Add support for separate external bridge fan speed control
+    int  external_bridge_fan_speed   = 0;     // ORCA: Add support for separate external bridge fan speed control
     bool supp_interface_fan_control= false;
     int  supp_interface_fan_speed = 0;
     bool ironing_fan_control= false; // ORCA: Add support for ironing fan speed control
@@ -776,19 +932,29 @@ std::string CoolingBuffer::apply_layer_cooldown(
     // aux override is currently active.
     bool wave_aux_override_active = false;
     auto change_extruder_set_fan = [ this, layer_id, layer_time, &new_gcode, part_cooling_fan_min_pwm,
-        &overhang_fan_control, &overhang_fan_speed,
+        &overhang_fan_control, &overhang_fan_threshold, &overhang_fan_speed, &overhang_fan_speed_max,
         &internal_bridge_fan_control, &internal_bridge_fan_speed,
+        &external_bridge_fan_control, &external_bridge_fan_speed,
         &supp_interface_fan_control, &supp_interface_fan_speed,
         &ironing_fan_control, &ironing_fan_speed
     ](bool immediately_apply) {
 #define EXTRUDER_CONFIG(OPT) m_config.OPT.get_at(m_current_extruder)
-        float fan_min_speed = EXTRUDER_CONFIG(fan_min_speed);
+        // The per-variant options take the extruder variant the filament prints with on this layer
+        const size_t config_index = m_gcodegen.get_filament_config_index(m_current_extruder, layer_id);
+        float fan_min_speed = m_config.fan_min_speed.get_at(config_index);
         float fan_speed_new = EXTRUDER_CONFIG(reduce_fan_stop_start_freq) ? fan_min_speed : 0;
         //BBS
-        int additional_fan_speed_new = EXTRUDER_CONFIG(additional_cooling_fan_speed);
+        int additional_fan_speed_new = m_config.additional_cooling_fan_speed.get_at(config_index);
         int close_fan_the_first_x_layers = EXTRUDER_CONFIG(close_fan_the_first_x_layers);
         // Is the fan speed ramp enabled?
         int full_fan_speed_layer = EXTRUDER_CONFIG(full_fan_speed_layer);
+        // ORCA: explicit per-filament first-layer override (-1 = disabled, 0-100 = forced PWM percent on layer 0).
+        // The override is only honoured when the "No cooling for the first" gate is 0; otherwise the gate would
+        // force layers 1..N-1 to zero while the override sets layer 0 to a non-zero value, which is confusing
+        // and non-monotonic. The UI greys out and resets the value in that case, but we also guard here so
+        // legacy profiles loaded with both set are neutralised at the slicer level.
+        int initial_layer_fan_speed = EXTRUDER_CONFIG(initial_layer_fan_speed);
+        const bool has_initial_layer_override = initial_layer_fan_speed >= 0 && close_fan_the_first_x_layers <= 0;
         supp_interface_fan_speed = EXTRUDER_CONFIG(support_material_interface_fan_speed);
 
         // ORCA: previously a silent override forced `close_fan_the_first_x_layers` from 0 up to 1 whenever a ramp
@@ -796,8 +962,54 @@ std::string CoolingBuffer::apply_layer_cooldown(
         // That hid the user's literal "no cooling for the first 0 layers" setting and produced a non-zero starting
         // factor on the ramp denominator. The override has been removed: with N=0 and M>0 the ramp now genuinely
         // starts on layer 0 at a factor of 1/M and reaches 100% at layer M-1, matching the intent of the option.
-        if (int(layer_id) >= close_fan_the_first_x_layers) {
-            float   fan_max_speed             = EXTRUDER_CONFIG(fan_max_speed);
+
+        switch (EXTRUDER_CONFIG(overhang_fan_threshold)) {
+        //    { "0%", Overhang_threshold_none },
+        //    { "10%", Overhang_threshold_1_4 },
+        //    { "25%", Overhang_threshold_2_4 },
+        //    { "50%", Overhang_threshold_3_4 },
+        //    { "75%", Overhang_threshold_4_4 },
+        //    { "95%", Overhang_threshold_bridge }
+        case (int)Overhang_threshold_none:
+          overhang_fan_threshold = 0;
+          break;
+        case (int)Overhang_threshold_1_4:
+          overhang_fan_threshold = 10;
+          break;
+        case (int)Overhang_threshold_2_4:
+          overhang_fan_threshold = 25;
+          break;
+        case (int)Overhang_threshold_3_4:
+          overhang_fan_threshold = 50;
+          break;
+        case (int)Overhang_threshold_4_4:
+          overhang_fan_threshold = 75;
+          break;
+        case (int)Overhang_threshold_bridge:
+          overhang_fan_threshold = 95;
+          break;
+        }
+
+        // ORCA: First-layer hard override (`initial_layer_fan_speed`). When the user has set this option to a
+        // value >= 0, layer 0 emits exactly that percentage so the entire first layer
+        // is at one stable fan speed. The override wins over the `close_fan_the_first_x_layers` gate when
+        // layer_id == 0. From layer 1 onwards the regular logic resumes. 
+        if (has_initial_layer_override && layer_id == 0) {
+            fan_speed_new             = initial_layer_fan_speed;
+            overhang_fan_speed        = initial_layer_fan_speed;
+            overhang_fan_control      = false;
+            internal_bridge_fan_speed   = initial_layer_fan_speed;
+            internal_bridge_fan_control = false;
+            external_bridge_fan_speed   = initial_layer_fan_speed;
+            external_bridge_fan_control = false;
+            supp_interface_fan_speed    = initial_layer_fan_speed;
+            supp_interface_fan_control  = false;
+            ironing_fan_speed           = initial_layer_fan_speed;
+            ironing_fan_control         = false;
+            // additional_fan_speed_new is left at its configured value (auxiliary fan is independent of the
+            // part-cooling override).
+        } else if (int(layer_id) >= close_fan_the_first_x_layers) {
+            float   fan_max_speed             = m_config.fan_max_speed.get_at(config_index);
             float slow_down_layer_time = float(EXTRUDER_CONFIG(slow_down_layer_time));
             float fan_cooling_layer_time      = float(EXTRUDER_CONFIG(fan_cooling_layer_time));
             //BBS: always enable the fan speed interpolation according to layer time
@@ -813,11 +1025,28 @@ std::string CoolingBuffer::apply_layer_cooldown(
                 }
             //}
             overhang_fan_speed   = EXTRUDER_CONFIG(overhang_fan_speed);
+            overhang_fan_speed_max = EXTRUDER_CONFIG(overhang_fan_speed_max);
             if (int(layer_id) >= close_fan_the_first_x_layers && int(layer_id) + 1 < full_fan_speed_layer) {
-                // Ramp up the fan speed from close_fan_the_first_x_layers to full_fan_speed_layer.
-                float factor = float(int(layer_id + 1) - close_fan_the_first_x_layers) / float(full_fan_speed_layer - close_fan_the_first_x_layers);
-                fan_speed_new    = std::clamp(int(float(fan_speed_new) * factor + 0.5f), 0, 255);
-                overhang_fan_speed = std::clamp(int(float(overhang_fan_speed) * factor + 0.5f), 0, 255);
+                if (has_initial_layer_override && close_fan_the_first_x_layers == 0 && full_fan_speed_layer > 1) {
+                    // ORCA: Option-B anchored ramp. When the first-layer override is configured and there's
+                    // no "no cooling" gate, the ramp interpolates linearly from `initial_layer_fan_speed` on
+                    // layer 0 up to the computed target on layer `full_fan_speed_layer - 1` instead of
+                    // scaling the target by `factor` from zero. Layer 0 itself is handled by the override
+                    // branch above; this branch only runs for layer_id >= 1, but the formula uses t = 0 at
+                    // layer 0 conceptually so the curve is continuous. Guarantees a monotonic transition
+                    // even when the override is larger than the natural 1/M starting value.
+                    const float anchor = float(initial_layer_fan_speed);
+                    const float denom  = float(full_fan_speed_layer - 1);
+                    const float t      = float(int(layer_id)) / denom;
+                    fan_speed_new      = std::clamp(int(anchor + t * (float(fan_speed_new) - anchor) + 0.5f), 0, 255);
+                    overhang_fan_speed = std::clamp(int(anchor + t * (float(overhang_fan_speed) - anchor) + 0.5f), 0, 255);
+                } else {
+                    // Ramp up the fan speed from close_fan_the_first_x_layers to full_fan_speed_layer.
+                    float factor = float(int(layer_id + 1) - close_fan_the_first_x_layers) / float(full_fan_speed_layer - close_fan_the_first_x_layers);
+                    fan_speed_new    = std::clamp(int(float(fan_speed_new) * factor + 0.5f), 0, 255);
+                    overhang_fan_speed = std::clamp(int(float(overhang_fan_speed) * factor + 0.5f), 0, 255);
+                    overhang_fan_speed_max = std::clamp(int(float(overhang_fan_speed) * factor + 0.5f), 0, 255);
+                }
             }
             supp_interface_fan_speed = EXTRUDER_CONFIG(support_material_interface_fan_speed);
             supp_interface_fan_control = supp_interface_fan_speed >= 0;
@@ -833,24 +1062,39 @@ std::string CoolingBuffer::apply_layer_cooldown(
                 internal_bridge_fan_control = overhang_fan_control;
             }
 
+            // ORCA: Add support for separate external bridge fan speed control
+            external_bridge_fan_speed   = EXTRUDER_CONFIG(external_bridge_fan_speed);
+            external_bridge_fan_control = external_bridge_fan_speed >=0;
+
+            if( external_bridge_fan_speed < 0 ) { // ORCA: Backwards compatibility setting for Orca external bridge fan speed setting - if set at -1 (which is the default) use the overhang fan speed settings.
+                external_bridge_fan_speed = overhang_fan_speed;
+                external_bridge_fan_control = overhang_fan_control;
+            }
+
             // ORCA: Add support for ironing fan speed control
             ironing_fan_speed   = EXTRUDER_CONFIG(ironing_fan_speed);
             ironing_fan_control = ironing_fan_speed >= 0;
 #undef EXTRUDER_CONFIG
-            
+            overhang_fan_control= true;
         } else {
             overhang_fan_control = false;
             overhang_fan_speed   = 0;
+            overhang_fan_speed_max = 0;
             fan_speed_new      = 0;
             additional_fan_speed_new = 0;
             supp_interface_fan_control = false; 
             supp_interface_fan_speed   = 0;
             internal_bridge_fan_control = false; // ORCA: Add support for separate internal bridge fan speed control
-            internal_bridge_fan_speed = 0; // ORCA: Add support for separate internal bridge fan speed control
+            internal_bridge_fan_speed  = 0;      // ORCA: Add support for separate internal bridge fan speed control
+            external_bridge_fan_control = false; // ORCA: Add support for separate external bridge fan speed control
+            external_bridge_fan_speed  = 0;      // ORCA: Add support for separate external bridge fan speed control
             ironing_fan_control = false; // ORCA: Add support for ironing fan speed control
             ironing_fan_speed = 0; // ORCA: Add support for ironing fan speed control
         }
-        if (fan_speed_new != m_fan_speed) {
+        // A tool change may keep the same configured base fan speed while the physical fan is
+        // still running at the previous filament's overhang speed. Restore the base speed before
+        // emitting G-code for the new tool in that case.
+        if (fan_speed_new != m_fan_speed || (immediately_apply && m_current_fan_speed != fan_speed_new)) {
             m_fan_speed = fan_speed_new;
             m_current_fan_speed = fan_speed_new;
             if (immediately_apply)
@@ -872,11 +1116,14 @@ std::string CoolingBuffer::apply_layer_cooldown(
     // define fan_speed_change_requests and initialize it with all possible types fan speed change requests
     std::unordered_map<int, bool> fan_speed_change_requests = {{CoolingLine::TYPE_OVERHANG_FAN_START, false},
                                                                {CoolingLine::TYPE_INTERNAL_BRIDGE_FAN_START, false}, // ORCA: Add support for separate internal bridge fan speed control
+                                                               {CoolingLine::TYPE_EXTERNAL_BRIDGE_FAN_START, false}, // ORCA: Add support for separate external bridge fan speed control
                                                                {CoolingLine::TYPE_SUPPORT_INTERFACE_FAN_START, false},
                                                                {CoolingLine::TYPE_IRONING_FAN_START, false}, // ORCA: Add support for ironing fan speed control
                                                                {CoolingLine::TYPE_WAVE_OVERHANG_FAN_START, false}, // Orca: wave-overhang fan override
                                                                {CoolingLine::TYPE_FORCE_RESUME_FAN, false}};
-    bool need_set_fan = false;
+    // Belt printers: a band still open from the previous layer has to take the fan back from
+    // the layer-level speed issued just above.
+    bool need_set_fan = m_belt_band_active;
 
     for (const CoolingLine *line : lines) {
         const char *line_start  = gcode.c_str() + line->line_start;
@@ -890,11 +1137,13 @@ std::string CoolingBuffer::apply_layer_cooldown(
                 if (new_extruder != m_current_extruder) {
                     m_current_extruder = new_extruder;
                     change_extruder_set_fan(true);
+                    if (m_belt_band_active)
+                        need_set_fan = true;
                 }
             }
             new_gcode.append(line_start, line_end - line_start);
         } else if (line->type & CoolingLine::TYPE_OVERHANG_FAN_START) {
-            if (overhang_fan_control && !fan_speed_change_requests[CoolingLine::TYPE_OVERHANG_FAN_START]) {
+            if (overhang_fan_control) {
                 need_set_fan = true;
                 fan_speed_change_requests[CoolingLine::TYPE_OVERHANG_FAN_START] = true;
            }
@@ -911,6 +1160,16 @@ std::string CoolingBuffer::apply_layer_cooldown(
         } else if (line->type & CoolingLine::TYPE_INTERNAL_BRIDGE_FAN_END) { // ORCA: Add support for separate internal bridge fan speed control
             if (internal_bridge_fan_control && fan_speed_change_requests[CoolingLine::TYPE_INTERNAL_BRIDGE_FAN_START]) {
                 fan_speed_change_requests[CoolingLine::TYPE_INTERNAL_BRIDGE_FAN_START] = false;
+            }
+            need_set_fan = true;
+        } else if (line->type & CoolingLine::TYPE_EXTERNAL_BRIDGE_FAN_START) { // ORCA: Add support for separate external bridge fan speed control
+            if (external_bridge_fan_control && !fan_speed_change_requests[CoolingLine::TYPE_EXTERNAL_BRIDGE_FAN_START]) {
+                need_set_fan = true;
+                fan_speed_change_requests[CoolingLine::TYPE_EXTERNAL_BRIDGE_FAN_START] = true;
+            }
+        } else if (line->type & CoolingLine::TYPE_EXTERNAL_BRIDGE_FAN_END) { // ORCA: Add support for separate external bridge fan speed control
+            if (external_bridge_fan_control && fan_speed_change_requests[CoolingLine::TYPE_EXTERNAL_BRIDGE_FAN_START]) {
+                fan_speed_change_requests[CoolingLine::TYPE_EXTERNAL_BRIDGE_FAN_START] = false;
             }
             need_set_fan = true;
         } else if (line->type & CoolingLine::TYPE_SUPPORT_INTERFACE_FAN_START) {
@@ -973,8 +1232,26 @@ std::string CoolingBuffer::apply_layer_cooldown(
             if (m_additional_fan_speed != -1 && m_config.auxiliary_fan.value)
                 new_gcode += GCodeWriter::set_additional_fan(m_additional_fan_speed);
         }
+        else if (line->type & CoolingLine::TYPE_BELT_BAND_START) {
+            m_belt_band_active = true;
+            need_set_fan       = true;
+        } else if (line->type & CoolingLine::TYPE_BELT_BAND_END) {
+            m_belt_band_active = false;
+            need_set_fan       = true;
+        }
         else if (line->type & CoolingLine::TYPE_EXTRUDE_END) {
             // Just remove this comment.
+        } else if (line->type & CoolingLine::TYPE_TRANSITION_TAIL) {
+            // The end of a slowed down extrusion, which keeps its original feedrate. Restore the feedrate
+            // of the extrusion, unless the extrusion has not been slowed down.
+            const char *fpos = strstr(gcode.c_str() + line->feedrate_line_start + 2, " F");
+            assert(fpos != nullptr);
+            const int   tail_feedrate = fpos != nullptr ? atoi(fpos + 2) : current_feedrate;
+            if (tail_feedrate != current_feedrate) {
+                new_gcode += "G1 F" + std::to_string(tail_feedrate) + "\n";
+                current_feedrate = tail_feedrate;
+            }
+            new_gcode.append(line_start, line_end - line_start);
         } else if (line->type & (CoolingLine::TYPE_ADJUSTABLE | CoolingLine::TYPE_EXTERNAL_PERIMETER | CoolingLine::TYPE_WIPE | CoolingLine::TYPE_HAS_F)) {
             // Find the start of a comment, or roll to the end of line.
             const char *end = line_start;
@@ -1046,6 +1323,8 @@ std::string CoolingBuffer::apply_layer_cooldown(
                     boost::replace_all(comment, ";_EXTRUDE_SET_SPEED", "");
                     if (line->type & CoolingLine::TYPE_EXTERNAL_PERIMETER)
                         boost::replace_all(comment, ";_EXTERNAL_PERIMETER", "");
+                    if (line->type & CoolingLine::TYPE_FIRST_INTERNAL_PERIMETER)
+                        boost::replace_all(comment, ";_INTERNAL_PERIMETER1", "");
                     if (line->type & CoolingLine::TYPE_WIPE)
                         boost::replace_all(comment, ";_WIPE", "");
                     new_gcode += comment;
@@ -1059,32 +1338,49 @@ std::string CoolingBuffer::apply_layer_cooldown(
         }
 
         if (need_set_fan) {
-            // Orca: wave-overhang fan override takes priority over regular overhang fan
-            // (a wave path is also an overhang path, so the two scopes can overlap).
-            if (fan_speed_change_requests[CoolingLine::TYPE_WAVE_OVERHANG_FAN_START]) {
-                new_gcode += GCodeWriter::set_fan(m_config.gcode_flavor, wave_overhang_fan_speed, part_cooling_fan_min_pwm);
-                m_current_fan_speed = wave_overhang_fan_speed;
+            const auto set_fan = [&](int speed) {
+                if (m_current_fan_speed != speed) {
+                    new_gcode += GCodeWriter::set_fan(m_config.gcode_flavor, speed, part_cooling_fan_min_pwm);
+                    m_current_fan_speed = speed;
+                }
+            };
+            if (m_belt_band_active) {
+                // Belt printers: a tilted layer runs from the belt to the top of the part, so
+                // "the first layers" are a band along the belt rather than the first slicing
+                // layers. Extrusions GCode::_extrude() marks as inside that band print with the
+                // fan off, whatever overhang, bridge or resume request is pending, as the first
+                // layers of a flat bed do. Leaving the band falls through to the branches below.
+                set_fan(0);
+                fan_speed_change_requests[CoolingLine::TYPE_FORCE_RESUME_FAN] = false;
+            } else if (fan_speed_change_requests[CoolingLine::TYPE_WAVE_OVERHANG_FAN_START]) {
+                // Orca: wave-overhang fan override takes priority over regular overhang fan
+                // (a wave path is also an overhang path, so the two scopes can overlap).
+                set_fan(wave_overhang_fan_speed);
             } else if (fan_speed_change_requests[CoolingLine::TYPE_OVERHANG_FAN_START]){
-                new_gcode += GCodeWriter::set_fan(m_config.gcode_flavor, overhang_fan_speed, part_cooling_fan_min_pwm);
-                m_current_fan_speed = overhang_fan_speed;
+                int fan_speed = overhang_fan_speed;
+                if (line->overhang_degree >= overhang_fan_threshold && overhang_fan_speed_max > overhang_fan_speed) {
+                    fan_speed = overhang_fan_speed + (overhang_fan_speed_max - overhang_fan_speed)*(line->overhang_degree - overhang_fan_threshold)/(100-overhang_fan_threshold);
+                }
+                if (m_current_fan_speed != fan_speed)
+                    set_fan(fan_speed);
             } else if (fan_speed_change_requests[CoolingLine::TYPE_INTERNAL_BRIDGE_FAN_START]){ // ORCA: Add support for separate internal bridge fan speed control
-                new_gcode += GCodeWriter::set_fan(m_config.gcode_flavor, internal_bridge_fan_speed, part_cooling_fan_min_pwm);
-                m_current_fan_speed = internal_bridge_fan_speed;
+                set_fan(internal_bridge_fan_speed);
+            } else if (fan_speed_change_requests[CoolingLine::TYPE_EXTERNAL_BRIDGE_FAN_START]){ // ORCA: Add support for separate external bridge fan speed control
+                set_fan(external_bridge_fan_speed);
             }
             else if (fan_speed_change_requests[CoolingLine::TYPE_SUPPORT_INTERFACE_FAN_START]){
-                new_gcode += GCodeWriter::set_fan(m_config.gcode_flavor, supp_interface_fan_speed, part_cooling_fan_min_pwm);
-                m_current_fan_speed = supp_interface_fan_speed;
+                set_fan(supp_interface_fan_speed);
             }
             else if (fan_speed_change_requests[CoolingLine::TYPE_IRONING_FAN_START]){
-                new_gcode += GCodeWriter::set_fan(m_config.gcode_flavor, ironing_fan_speed, part_cooling_fan_min_pwm);
-                m_current_fan_speed = ironing_fan_speed;
+                set_fan(ironing_fan_speed);
             }
             else if(fan_speed_change_requests[CoolingLine::TYPE_FORCE_RESUME_FAN] && m_current_fan_speed != -1){
                 new_gcode += GCodeWriter::set_fan(m_config.gcode_flavor, m_current_fan_speed, part_cooling_fan_min_pwm);
                 fan_speed_change_requests[CoolingLine::TYPE_FORCE_RESUME_FAN] = false;
             }
-            else
-                new_gcode += GCodeWriter::set_fan(m_config.gcode_flavor, m_fan_speed, part_cooling_fan_min_pwm);
+            else {
+                set_fan(m_fan_speed);
+            }
             need_set_fan = false;
         }
         pos = line_end;

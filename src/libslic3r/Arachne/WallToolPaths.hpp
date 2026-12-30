@@ -4,12 +4,18 @@
 #ifndef CURAENGINE_WALLTOOLPATHS_H
 #define CURAENGINE_WALLTOOLPATHS_H
 
+#include <cstddef>
+#include <boost/container_hash/hash.hpp>
 #include <memory>
 #include <ankerl/unordered_dense.h>
+#include <vector>
+#include <utility>
 
-#include "BeadingStrategy/BeadingStrategyFactory.hpp"
+#include "libslic3r/libslic3r.h"
+#include "libslic3r/Point.hpp"
 #include "utils/ExtrusionLine.hpp"
 #include "../Polygon.hpp"
+#include "../ExPolygon.hpp"
 #include "../PrintConfig.hpp"
 
 namespace Slic3r::Arachne
@@ -23,20 +29,30 @@ inline coord_t    meshfix_maximum_extrusion_area_deviation() { return scaled<coo
 class WallToolPathsParams
 {
 public:
-    float   min_bead_width;
-    float   min_feature_size;
-    float   min_length_factor;
-    float   wall_transition_length;
-    float   wall_transition_angle;
-    float   wall_transition_filter_deviation;
-    int     wall_distribution_count;
-    bool    is_top_or_bottom_layer;
+    float   min_bead_width                   = 0.f;
+    float   min_feature_size                 = 0.f;
+    float   min_length_factor                = 0.5f;
+    float   wall_transition_length           = 0.f;
+    float   wall_transition_angle            = 10.f;
+    float   wall_transition_filter_deviation = 0.f;
+    int     wall_distribution_count          = 1;
+    bool    is_top_or_bottom_layer           = false;
+
+    // Optional support-aware spacing for actual part walls. The anchor is used when
+    // a separate Arachne pass generates inner walls behind a single outer wall.
+    const ExPolygons *overhang_support = nullptr;
+    double overhang_wall_overlap = 0.;
+    double overhang_wall_overlap_start = 0.25;
+    double overhang_wall_overlap_full = 0.75;
+    double overhang_wall_overlap_transition_length = 0.; // Maximum extension at each end, in mm.
+    VariableWidthLines outer_wall_anchor;
+    coord_t outer_wall_anchor_spacing = 0;
 
     coord_t wall_maximum_resolution = meshfix_maximum_resolution();
     coord_t wall_maximum_deviation  = meshfix_maximum_deviation();
 };
 
-WallToolPathsParams make_paths_params(const int layer_id, const PrintObjectConfig &print_object_config, const PrintConfig &print_config);
+WallToolPathsParams make_paths_params(const int layer_id, const PrintObjectConfig &print_object_config, double nozzle_diameter);
 
 class WallToolPaths
 {
@@ -124,6 +140,8 @@ protected:
      * \return
      */
     static void simplifyToolPaths(std::vector<VariableWidthLines>& toolpaths, const WallToolPathsParams& params);
+
+    void applyOverhangWallOverlap();
 
 private:
     const Polygons& outline; //<! A reference to the outline polygon that is the designated area

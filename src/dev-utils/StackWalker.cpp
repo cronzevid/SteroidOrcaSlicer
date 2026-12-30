@@ -2,6 +2,9 @@
 #include <strsafe.h>
 //#include <atlconv.h>
 #include <dbghelp.h>
+#include <cstdarg>
+#include <cstddef>
+#include <cstring>
 #pragma comment(lib, "version.lib")
 #pragma comment( lib, "dbghelp.lib" )
 
@@ -193,6 +196,10 @@ LPMODULE_INFO CStackWalker::GetModulesTH32()
 		hToolhelp = LoadLibrary(dllname[i]);
 		if (hToolhelp == NULL)
 			continue;
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wcast-function-type-mismatch"
+#endif
 		CreateToolhelp32Snapshot = (pfnCreateToolhelp32Snapshot)GetProcAddress(hToolhelp, "CreateToolhelp32Snapshot");
 #ifdef UNICODE
 		Module32First = (pfnModule32First)GetProcAddress(hToolhelp, "Module32FirstW");
@@ -202,6 +209,9 @@ LPMODULE_INFO CStackWalker::GetModulesTH32()
 		Module32Next = (pfnModule32Next)GetProcAddress(hToolhelp, "Module32NextA");
 #endif
 
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
 		if ((CreateToolhelp32Snapshot != NULL) && (Module32First != NULL) && (Module32Next != NULL))
 			break;
 
@@ -279,6 +289,10 @@ LPMODULE_INFO CStackWalker::GetModulesPSAPI()
 		return pHead;
 	}
 
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wcast-function-type-mismatch"
+#endif
 	EnumProcessModules = (pfnEnumProcessModules)GetProcAddress(hPsapi, "EnumProcessModules");
 #ifdef UNICODE
 	GetModuleFileNameEx = (pfnGetModuleFileNameEx)GetProcAddress(hPsapi, "GetModuleFileNameExW");
@@ -288,6 +302,9 @@ LPMODULE_INFO CStackWalker::GetModulesPSAPI()
 	GetModuleBaseName = (pfnGetModuleBaseName)GetProcAddress(hPsapi, "GetModuleBaseNameA");
 #endif
 	GetModuleInformation = (pfnGetModuleInformation)GetProcAddress(hPsapi, "GetModuleInformation");
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
 	if ((EnumProcessModules == NULL) || (GetModuleFileNameEx == NULL) || (GetModuleBaseName == NULL) || (GetModuleInformation == NULL))
 	{
 		FreeLibrary(hPsapi);
@@ -364,7 +381,7 @@ void CStackWalker::GetModuleInformation(LPMODULE_INFO pmi)
 
 	if (dwInfoSize > 0)
 	{
-		LPVOID lpData = new byte[dwInfoSize];
+		byte *lpData = new byte[dwInfoSize];
 		ZeroMemory(lpData, dwInfoSize * sizeof(byte));
 
 		if (GetFileVersionInfo(pmi->szModulePath, dwHandle, dwInfoSize, lpData) > 0 )
@@ -425,7 +442,7 @@ LPSTACKINFO CStackWalker::StackWalker(HANDLE hThread, const CONTEXT* context)
 	else
 		c = *context;
 
-	STACKFRAME64 sf = {0};
+	STACKFRAME64 sf = {};
 	DWORD imageType;
 
 //intel X86

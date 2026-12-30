@@ -11,10 +11,28 @@
 
 #include "../libslic3r.h"
 #include "../Polygon.hpp"
+#include "libslic3r/PrintConfig.hpp"
+#include "libslic3r/Slicing.hpp"
+#include "libslic3r/Print.hpp"
+#include "libslic3r/Flow.hpp"
+#include "libslic3r/Point.hpp"
+#include "libslic3r/Support/SupportParameters.hpp"
+#include "libslic3r/Support/SupportLayer.hpp"
 #include "SupportCommon.hpp"
+#include "libslic3r/Utils.hpp"
 
 #include <algorithm>
+#include <cstddef>
+#include <math.h>
+#include <cmath>
+#include <limits>
+#include <cassert>
+#include <cstdio>
+#include <iterator>
+#include <mutex>
 #include <string_view>
+#include <vector>
+#include <utility>
 
 namespace Slic3r
 {
@@ -53,7 +71,7 @@ struct TreeSupportMeshGroupSettings {
             external_perimeter_width = std::max<coordf_t>(external_perimeter_width, region.flow(print_object, frExternalPerimeter, config.layer_height).width());
         }
 
-        this->layer_height              = scaled<coord_t>(config.layer_height.value);
+        this->layer_height              = scaled<coord_t>(slicing_params.use_extruder_layer_heights ? slicing_params.layer_height : config.layer_height.value);
         this->resolution                = scaled<coord_t>(print_config.resolution.value);
         // Arache feature
         this->min_feature_size          = scaled<coord_t>(config.min_feature_size.value);
@@ -62,7 +80,7 @@ struct TreeSupportMeshGroupSettings {
         this->support_line_width        = support_material_flow(&print_object, config.layer_height).scaled_width();
         this->support_roof_line_width   = support_material_interface_flow(&print_object, config.layer_height).scaled_width();
         const int bottom_interface_layers = number_of_support_interface_bottom_layers(config);
-        this->support_bottom_enable     = config.support_interface_top_layers.value > 0 && bottom_interface_layers > 0;
+        this->support_bottom_enable     = bottom_interface_layers > 0;
         this->support_bottom_height     = this->support_bottom_enable ?
             bottom_interface_layers * this->layer_height :
             0;
@@ -77,6 +95,18 @@ struct TreeSupportMeshGroupSettings {
         this->support_roof_layers       = config.support_interface_top_layers.value;
         this->support_floor_enable      = bottom_interface_layers > 0;
         this->support_floor_layers      = bottom_interface_layers;
+        if (slicing_params.use_extruder_layer_heights) {
+            const SupportParameters params(print_object);
+            this->support_line_width = params.support_material_flow.scaled_width();
+            this->support_roof_line_width = params.support_material_interface_flow.scaled_width();
+            const auto grid_layers = [&](size_t interfaces, size_t bases) {
+                return coord_t(std::ceil((interfaces * params.support_material_interface_flow.height() +
+                    bases * params.support_material_flow.height()) / slicing_params.layer_height - EPSILON));
+            };
+            this->support_roof_layers = grid_layers(params.num_top_interface_layers_only(), params.num_top_base_interface_layers);
+            this->support_floor_layers = grid_layers(params.num_bottom_interface_layers_only(), params.num_bottom_base_interface_layers);
+            this->support_bottom_height = this->support_floor_layers * this->layer_height;
+        }
         this->support_roof_pattern      = config.support_interface_pattern;
         this->support_pattern           = config.support_base_pattern;
         this->support_line_spacing      = scaled<coord_t>(config.support_base_pattern_spacing.value);
@@ -588,8 +618,6 @@ private:
 //    std::vector<coord_t> known_z;
 };
 
-static constexpr const bool polygons_strictly_simple = false;
-
 inline double tiny_area_threshold() { return sqr(scaled<double>(0.001)); }
 
 inline void tree_supports_show_error(std::string_view message, bool critical)
@@ -651,7 +679,22 @@ inline SupportGeneratorLayer& layer_initialize(
     const size_t               layer_idx)
 {
     layer_new.print_z  = layer_z(slicing_params, config, layer_idx);
-    layer_new.bottom_z = layer_idx > 0 ? layer_z(slicing_params, config, layer_idx - 1) : 0;
+    // Layer 0 has no layer below it, so its bottom is the build plate at z = 0 --
+    // true for a flat bed, false for a belt, whose virtual support layers extend
+    // below zero. Taking 0 there made the bottom-most belt layer's height come out
+    // as its own (negative) print_z, which reached Flow::with_height() and threw
+    // FlowErrorNegativeFlow, so tree support could not slice any belt model whose
+    // branches reached down that far.
+    //
+    // Only the negative case is corrected. An earlier version used
+    // min(0, print_z - layer_height), which also fires whenever the initial layer
+    // is THINNER than the regular layer height -- e.g. 0.2 over 0.3, both
+    // independently configurable -- and silently changed flat-bed support layer
+    // heights. Keying on the sign leaves every non-negative print_z on exactly
+    // the previous value of 0.
+    layer_new.bottom_z = layer_idx > 0 ? layer_z(slicing_params, config, layer_idx - 1) : 0.;
+    if (layer_idx == 0 && layer_new.print_z < 0.)
+        layer_new.bottom_z = layer_new.print_z - slicing_params.layer_height;
     layer_new.height   = layer_new.print_z - layer_new.bottom_z;
     return layer_new;
 }
@@ -705,7 +748,8 @@ public:
     SupportGeneratorLayersPtr&  top_contacts_mutable() { return this->top_contacts; }
 
 public:
-    // Insert the contact layer and some of the inteface and base interface layers below.
+    size_t top_layers() const { return size_t(config.settings.support_roof_layers); }
+    // Insert the contact layer and some of the interface and base interface layers below.
     void add_roofs(std::vector<Polygons> &&new_roofs, const size_t insert_layer_idx)
     {
         if (! new_roofs.empty()) {
@@ -726,25 +770,37 @@ public:
     void add_roof_build_plate(Polygons &&overhang_areas, size_t dtt_roof)
     {
         std::lock_guard<std::mutex> lock(m_mutex_layer_storage);
-        this->add_roof_unguarded(std::move(overhang_areas), 0, std::min(dtt_roof, this->support_parameters.num_top_interface_layers));
+        this->add_roof_unguarded(std::move(overhang_areas), 0, std::min(dtt_roof, this->top_layers()));
     }
 
     void add_roof_unguarded(Polygons &&new_roofs, const size_t insert_layer_idx, const size_t dtt_roof)
     {
         assert(support_parameters.has_top_contacts);
-        assert(dtt_roof <= support_parameters.num_top_interface_layers);
-        // ORCA: Reserve one top interface layer but only when top base-interface layers exist.
-        // This prevents all interface layers from being classified as base-interface layers
-        // and preserves correct top contact and interface behavior.
+        assert(dtt_roof <= top_layers());
+        const bool has_base_interface = support_parameters.num_top_base_interface_layers > 0;
         size_t interface_threshold = support_parameters.num_top_interface_layers_only();
-        if (interface_threshold > 0 && support_parameters.num_top_base_interface_layers > 0)
+        if (interface_threshold > 0 && has_base_interface)
             --interface_threshold;
+        if (slicing_parameters.use_extruder_layer_heights) {
+            const double depth = support_parameters.num_top_interface_layers_only() *
+                support_parameters.support_material_interface_flow.height();
+            const size_t count = size_t(std::ceil(depth / slicing_parameters.layer_height - EPSILON));
+            interface_threshold = count > 0 ? count - 1 : 0;
+        }
+        // A contact is one deposited interface layer, which may span several
+        // branch-grid slices. Keep its entire depth in the contact category so
+        // deposition scheduling can recombine even a single-layer interface.
+        const size_t contact_layers = slicing_parameters.use_extruder_layer_heights ?
+            size_t(std::ceil(support_parameters.support_material_interface_flow.height() /
+                             slicing_parameters.layer_height - EPSILON)) : 1;
+        const bool contact = dtt_roof < contact_layers;
+        const bool base_interface = has_base_interface && dtt_roof > interface_threshold;
         SupportGeneratorLayersPtr &layers =
-            dtt_roof == 0 ? this->top_contacts :
-            dtt_roof <= interface_threshold ? this->top_interfaces : this->top_base_interfaces;
+            contact ? this->top_contacts :
+            base_interface ? this->top_base_interfaces : this->top_interfaces;
         SupportGeneratorLayer*& l = layers[insert_layer_idx];
         if (l == nullptr)
-            l = &layer_allocate_unguarded(layer_storage, dtt_roof == 0 ? SupporLayerType::TopContact : SupporLayerType::TopInterface, 
+            l = &layer_allocate_unguarded(layer_storage, contact ? SupporLayerType::TopContact : SupporLayerType::TopInterface,
                     slicing_parameters, config, insert_layer_idx);
         // will be unioned in finalize_interface_and_support_areas()
         append(l->polygons, std::move(new_roofs));
