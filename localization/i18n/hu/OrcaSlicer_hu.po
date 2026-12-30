@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: Orca Slicer\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-21 12:24+0800\n"
+"POT-Creation-Date: 2026-12-27 15:26+0800\n"
 "PO-Revision-Date: \n"
 "Last-Translator: \n"
 "Language-Team: \n"
@@ -2308,6 +2308,11 @@ msgstr ""
 "A Microsoft WebView2 Runtime telepítése nem sikerült.\n"
 "Egyes funkciók, köztük a beállítási varázsló, üresen jelenhetnek meg a telepítéséig.\n"
 "Kérlek, telepítsd kézzel innen: %1%, majd indítsd újra az Orca Slicert."
+
+# AI Translated
+#, boost-format
+msgid "Unable to create the data directory %1%: %2%"
+msgstr "Nem sikerült létrehozni a(z) %1% adatkönyvtárat: %2%"
 
 #, c-format, boost-format
 msgid "Resources path does not exist or is not a directory: %s"
@@ -5512,10 +5517,6 @@ msgstr "A beállítás szerkesztéséhez állítsd a „Kitöltés sűrűsége�
 # AI Translated
 msgid "Disable spiral vase mode and set top shell layers above zero to edit top shell thickness."
 msgstr "A „Felső héj vastagság” szerkesztéséhez kapcsold ki a „Spirál (váza)” módot, és állítsd a „Felső héj rétegek” értékét nullánál nagyobbra."
-
-# AI Translated
-msgid "Disable spiral vase mode and set bottom shell layers above zero to edit bottom shell thickness."
-msgstr "Az „Alsó héj vastagság” szerkesztéséhez kapcsold ki a „Spirál (váza)” módot, és állítsd az „Alsó héj rétegek” értékét nullánál nagyobbra."
 
 # AI Translated
 msgid "Set default acceleration above zero to edit acceleration for individual extrusion roles."
@@ -9577,8 +9578,8 @@ msgid "Span"
 msgstr "Span"
 
 # AI Translated
-msgid "Drives every sliced path. Always tool 0 — use Tool 0 Position above to choose which corner of the bed it occupies. It cannot be moved from the grid."
-msgstr "Ez hajt végre minden szeletelt útvonalat. Mindig a 0. szerszám — a fenti \"0. szerszám helyzete\" beállítással választhatod ki, hogy az asztal melyik sarkában legyen. A rácson nem mozgatható."
+msgid "Drives every sliced path. Always tool 1 — use Tool 1 Position above to choose which corner of the bed it occupies. It cannot be moved from the grid."
+msgstr "Ez hajt végre minden szeletelt útvonalat. Mindig az 1. szerszám — a fenti \"1. szerszám helyzete\" beállítással választhatod ki, hogy az asztal melyik sarkában legyen. A rácson nem mozgatható."
 
 # AI Translated
 msgid "Follows the Primary at the firmware level, printing the same paths offset into its own zone."
@@ -10733,6 +10734,11 @@ msgstr "Háromszögek: %1%\n"
 
 msgid "Use \"Fix Model\" to repair the mesh."
 msgstr "A háló javításához használd a „Modell rögzítése” lehetőséget."
+
+#. TRN %1%: plate number, %2%: filament number, %3%: filament preset name, %4%: build plate type, such as "Textured PEI Plate"
+#, boost-format
+msgid "Plate %1%: filament %2% (%3%) has a bed temperature of 0 on the %4%. Filament presets use 0 for plates that do not suit the filament; if you did not set it on purpose, choose another plate."
+msgstr ""
 
 #, c-format, boost-format
 msgid "Plate %d: %s is not suggested for use printing filament %s (%s). If you still want to do this print job, please set this filament's bed temperature to a number that is not zero."
@@ -15537,13 +15543,13 @@ msgid "Multi-color prints in IDEX/IQEX parallel modes require a Span tool on the
 msgstr "Az IDEX/IQEX párhuzamos módokban a többszínű nyomtatáshoz Span szerszám szükséges az elsődleges szerszám portálján — enélkül a mód nem jelöl ki portálon belüli többszínű társat. Csökkentsd a nyomtatást egyetlen filamentre, válts elsődleges (Primary) módra, vagy nyisd meg a nyomtatóbeállításokban az IDEX/IQEX módszerkesztőt, és állíts be Span szerepet egy szerszámnak az elsődleges szerszám portálján."
 
 # AI Translated
-#. TRN %1% is a list of tools such as "T0/T1", %2% a filament number.
+#. TRN %1% is a list of tools such as "T1/T2", %2% a filament number.
 #, boost-format
 msgid "In this Span mode, colors are printed only by %1%, but filament %2% isn't routed to any tool. Use filaments routed to %1%, or switch this plate to Primary mode."
 msgstr "Ebben a Span módban a színeket csak a(z) %1% nyomtatja, de a(z) %2%. filament nincs egyetlen szerszámhoz sem irányítva. Használj a(z) %1% szerszámhoz irányított filamenteket, vagy állítsd ezt a tálcát elsődleges (Primary) módra."
 
 # AI Translated
-#. TRN %1% is a list of tools such as "T0/T1", %2% a filament number, %3% a tool number.
+#. TRN %1% is a list of tools such as "T1/T2", %2% a filament number, %3% a tool number.
 #, boost-format
 msgid "In this Span mode, colors are printed only by %1%, but filament %2% is routed to T%3%. Use filaments routed to %1%, or switch this plate to Primary mode."
 msgstr "Ebben a Span módban a színeket csak a(z) %1% nyomtatja, de a(z) %2%. filament a T%3% szerszámhoz van irányítva. Használj a(z) %1% szerszámhoz irányított filamenteket, vagy állítsd ezt a tálcát elsődleges (Primary) módra."
@@ -20639,12 +20645,12 @@ msgid "Number of independent toolheads per gantry along X. 2 for IDEX-style."
 msgstr "A független szerszámfejek száma portálonként az X tengely mentén. IDEX típusnál 2."
 
 # AI Translated
-msgid "Tool 0 Position"
-msgstr "0. szerszám helyzete"
+msgid "Tool 1 Position"
+msgstr "1. szerszám helyzete"
 
 # AI Translated
-msgid "Physical position on the bed where tool T0 (index 0) is located. Determines how tool indices map to bed zones. For single-gantry setups (IDEX) only left/right matters; for dual-gantry setups (IQEX) all four corners are selectable (front = lower Y / near the operator, rear = higher Y / back of machine)."
-msgstr "A T0 szerszám (0-s index) fizikai helyzete az asztalon. Meghatározza, hogyan rendelődnek a szerszámindexek az asztal zónáihoz. Egyportálos elrendezésnél (IDEX) csak a bal/jobb számít; kétportálos elrendezésnél (IQEX) mind a négy sarok választható (első = kisebb Y / a kezelő felőli oldal, hátsó = nagyobb Y / a gép hátulja)."
+msgid "Physical position on the bed where tool T1 is located. Determines how tool indices map to bed zones. For single-gantry setups (IDEX) only left/right matters; for dual-gantry setups (IQEX) all four corners are selectable (front = lower Y / near the operator, rear = higher Y / back of machine)."
+msgstr "A T1 szerszám fizikai helyzete az asztalon. Meghatározza, hogyan rendelődnek a szerszámindexek az asztal zónáihoz. Egyportálos elrendezésnél (IDEX) csak a bal/jobb számít; kétportálos elrendezésnél (IQEX) mind a négy sarok választható (első = kisebb Y / a kezelő felőli oldal, hátsó = nagyobb Y / a gép hátulja)."
 
 # AI Translated
 msgid "Nozzle Clearance X"
@@ -21161,8 +21167,8 @@ msgid "Infinite Y axis"
 msgstr "Végtelen Y tengely"
 
 # AI Translated
-msgid "Enable infinite Y axis for belt printers. When enabled, the Y axis build volume limit is effectively removed, allowing objects of any length to be printed along the belt direction."
-msgstr "Végtelen Y tengely engedélyezése szalagos nyomtatókhoz. Ha engedélyezve van, a nyomtatási térfogat Y irányú korlátja gyakorlatilag megszűnik, így tetszőleges hosszúságú tárgyak nyomtathatók a szalag irányában."
+msgid "Lets parts run past the end of the bed along the belt, so they can be longer than the bed. The edge where printing starts and the bed width are still checked."
+msgstr "Lehetővé teszi, hogy a tárgyak a szalag irányában túlnyúljanak az asztal végén, így hosszabbak lehetnek az asztalnál. A nyomtatás kezdeti élének és az asztal szélességének ellenőrzése továbbra is megtörténik."
 
 # AI Translated
 msgid "Belt tilt axis"
@@ -24860,6 +24866,11 @@ msgid "Enable IFS"
 msgstr "IFS engedélyezése"
 
 # AI Translated
+# Needs human review: Checkbox in the Flashforge send dialog that turns on the Creator 5 firmware's own flow calibration before the print; check the wording against the printer's own name for it.
+msgid "Flow calibration"
+msgstr "Anyagáramlás kalibrálása"
+
+# AI Translated
 #, c-format, boost-format
 msgid "Detected %d IFS slot on printer."
 msgid_plural "Detected %d IFS slots on printer."
@@ -25457,14 +25468,8 @@ msgstr ""
 "Felhasználói filamentbeállítások.\n"
 "Megosztható másokkal."
 
-msgid "Only display printers with changes to printer, filament, and process presets are displayed."
-msgstr "Csak azok a nyomtatók jelennek meg, amelyeknél változtak a nyomtató-, filament- és folyamatbeállítások."
-
 msgid "Only display the filament names with changes to filament presets."
 msgstr "Csak azok a filamentnevek jelennek meg, ahol változtak a filamentbeállítások."
-
-msgid "Only printer names with user printer presets will be displayed, and each preset you choose will be exported as a ZIP archive."
-msgstr "Csak azok a nyomtatónevek jelennek meg, amelyekhez tartoznak felhasználói beállítások. A kiválasztott beállítások ZIP fájlként kerülnek exportálásra."
 
 msgid ""
 "Only the filament names with user filament presets will be displayed,\n"
@@ -39005,3 +39010,17 @@ msgid ""
 msgstr ""
 "Kunkorodás elkerülése\n"
 "Tudtad, hogy a kunkorodásra hajlamos anyagok (például ABS) nyomtatásakor az asztal hőmérsékletének növelése csökkentheti a kunkorodás valószínűségét?"
+
+# AI Translated
+#~ msgid "Enable infinite Y axis for belt printers. When enabled, the Y axis build volume limit is effectively removed, allowing objects of any length to be printed along the belt direction."
+#~ msgstr "Végtelen Y tengely engedélyezése szalagos nyomtatókhoz. Ha engedélyezve van, a nyomtatási térfogat Y irányú korlátja gyakorlatilag megszűnik, így tetszőleges hosszúságú tárgyak nyomtathatók a szalag irányában."
+
+# AI Translated
+#~ msgid "Disable spiral vase mode and set bottom shell layers above zero to edit bottom shell thickness."
+#~ msgstr "Az „Alsó héj vastagság” szerkesztéséhez kapcsold ki a „Spirál (váza)” módot, és állítsd az „Alsó héj rétegek” értékét nullánál nagyobbra."
+
+#~ msgid "Only display printers with changes to printer, filament, and process presets are displayed."
+#~ msgstr "Csak azok a nyomtatók jelennek meg, amelyeknél változtak a nyomtató-, filament- és folyamatbeállítások."
+
+#~ msgid "Only printer names with user printer presets will be displayed, and each preset you choose will be exported as a ZIP archive."
+#~ msgstr "Csak azok a nyomtatónevek jelennek meg, amelyekhez tartoznak felhasználói beállítások. A kiválasztott beállítások ZIP fájlként kerülnek exportálásra."

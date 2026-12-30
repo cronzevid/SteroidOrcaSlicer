@@ -118,6 +118,10 @@
 #include <wx/eventfilter.h>
 #include <wx/toplevel.h>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 // Localization headers: include libslic3r version first so everything in this file
 // uses the slic3r/GUI version (the macros will take precedence over the functions).
 // Also, there is a check that the former is not included from slic3r module.
@@ -132,6 +136,7 @@
 #include <iterator>
 #include <exception>
 #include <cstdlib>
+#include <cwchar>
 #include <mutex>
 #include <regex>
 #include <system_error>
@@ -205,6 +210,8 @@
 #include "../Utils/Process.hpp"
 #include "../Utils/wxInspectorPlugins/Registration.hpp"
 #include "../Utils/Http.hpp"
+#include "../Utils/CrealityHostDiscovery.hpp"
+#include "../Utils/CrealityPrint.hpp"
 #include "../Utils/InstanceID.hpp"
 #include "../Utils/UndoRedo.hpp"
 #include "slic3r/Config/Snapshot.hpp"
@@ -313,6 +320,10 @@ typedef BOOL (WINAPI *LPFN_ISWOW64PROCESS2)(
 
 #ifdef __WXGTK__
 #include "LinuxDisplayBackend.hpp"
+#endif
+
+#if !defined(_WIN32) && !defined(__APPLE__)
+#include <locale.h>
 #endif
 
 // Needed for forcing menu icons back under gtk2 and gtk3
@@ -1200,9 +1211,11 @@ void GUI_App::post_init()
     std::string log_addr = data_dir();
     if (!log_addr.empty()) {
         auto log_folder = boost::filesystem::path(log_addr) / "log";
-        if (boost::filesystem::exists(log_folder)) {
+        boost::system::error_code log_folder_ec;
+        if (boost::filesystem::is_directory(log_folder, log_folder_ec)) {
            std::vector<std::pair<time_t, std::string>> files_vec;
-           for (auto& it : boost::filesystem::directory_iterator(log_folder)) {
+           // An empty range when the folder cannot be listed.
+           for (auto& it : boost::filesystem::directory_iterator(log_folder, log_folder_ec)) {
                auto temp_path = it.path();
                try {
                    if (it.status().type() == boost::filesystem::regular_file) {
@@ -1994,12 +2007,14 @@ void GUI_App::init_networking_callbacks()
                 if (provider != this->get_printer_cloud_provider()) {
                     return;
                 }
-                m_agent->set_user_selected_machine(m_agent->get_user_selected_machine());
+                if (m_device_manager)
+                    m_device_manager->reselect_cloud_machine();
                 if (this->is_enable_multi_machine()) {
                     auto evt = new wxCommandEvent(EVT_UPDATE_MACHINE_LIST);
                     wxQueueEvent(this, evt);
                 }
-                m_agent->set_user_selected_machine(m_agent->get_user_selected_machine());
+                if (m_device_manager)
+                    m_device_manager->reselect_cloud_machine();
                 if (m_agent->is_user_login(provider)) {
 
                     /*disconnect lan*/
@@ -2402,8 +2417,11 @@ void GUI_App::init_app_config()
         const boost::filesystem::path data_dir_path(default_data_dir());
         migrate_flatpak_legacy_datadir(data_dir_path);
         set_data_dir(data_dir_path.string());
-        if (!boost::filesystem::exists(data_dir_path))
-            boost::filesystem::create_directory(data_dir_path);
+        boost::system::error_code data_dir_ec;
+        boost::filesystem::create_directories(data_dir_path, data_dir_ec);
+        if (data_dir_ec)
+            throw Slic3r::RuntimeError(GUI::format(_u8L("Unable to create the data directory %1%: %2%"),
+                                                   data_dir_path.string(), data_dir_ec.message()));
 #else
         // Orca: check if data_dir folder exists in application folder use it if it exists
         // Note:wxStandardPaths::Get().GetExecutablePath() return following paths
@@ -2425,9 +2443,11 @@ void GUI_App::init_app_config()
             //BBS create folder if not exists
             boost::filesystem::path data_dir_path(data_dir);
             set_data_dir(data_dir);
-            if (!boost::filesystem::exists(data_dir_path)){
-                boost::filesystem::create_directory(data_dir_path);
-            }
+            boost::system::error_code data_dir_ec;
+            boost::filesystem::create_directories(data_dir_path, data_dir_ec);
+            if (data_dir_ec)
+                throw Slic3r::RuntimeError(GUI::format(_u8L("Unable to create the data directory %1%: %2%"),
+                                                       data_dir_path.string(), data_dir_ec.message()));
         }
 #endif
 
@@ -2576,6 +2596,9 @@ int GUI_App::OnExit()
 {
     stop_http_server();
     stop_sync_user_preset();
+    // Also stopped when the main window closes. Its threads read the app config, which ~GUI_App deletes before the updater.
+    if (preset_updater != nullptr)
+        preset_updater->stop();
     if (m_startup_cloud_plugin_fetch_thread.joinable())
         m_startup_cloud_plugin_fetch_thread.join();
 
@@ -3278,10 +3301,8 @@ bool GUI_App::on_init_inner()
         wxYield();
     }
 
-    // Initialize plugins after network then register on_load callbacks so once the plugin loads finish, it gets registered automatically.
-    // initialize() also installs the libslic3r hooks (capability resolver,
-    // slicing-pipeline dispatcher) via plugin_hooks::install() -- no
-    // per-capability wiring belongs here.
+    // initialize() installs the libslic3r hooks (capability resolver, slicing-pipeline dispatcher)
+    // through plugin_hooks::install(), so per-capability wiring does not belong here.
     PluginManager& plugin_mgr = PluginManager::instance();
     plugin_mgr.initialize();
 
@@ -3299,13 +3320,7 @@ bool GUI_App::on_init_inner()
     // Subscribe to the plugin loader and enumerate current actions (UI thread, once).
     m_action_registry->init();
 
-    for (const std::string& plugin_key : plugin_mgr.get_enabled_plugin_keys()) {
-        if (!plugin_mgr.is_plugin_loaded(plugin_key)) {
-            plugin_mgr.load_plugin(plugin_key, false);
-            BOOST_LOG_TRIVIAL(info) << "Auto-loading plugin on startup: " << plugin_key;
-        }
-    }
-
+    // SteroidOrcaSlicer: no copy_network_if_available(); it installs a downloaded Bambu plug-in over the bundled OBN.
     on_init_network();
 
     if (m_agent)
@@ -3440,6 +3455,15 @@ bool GUI_App::on_init_inner()
         plater_->reset_project_dirty_initial_presets();
         plater_->update_project_dirty_from_presets();
         plater_->get_partplate_list().set_filament_count(preset_bundle->filament_presets.size());
+    }
+
+    // Plugin code runs on the load thread and may read the presets, so start the loads only once
+    // the presets are loaded and selected.
+    for (const std::string& plugin_key : plugin_mgr.get_enabled_plugin_keys()) {
+        if (!plugin_mgr.is_plugin_loaded(plugin_key)) {
+            plugin_mgr.load_plugin(plugin_key, false);
+            BOOST_LOG_TRIVIAL(info) << "Auto-loading plugin on startup: " << plugin_key;
+        }
     }
 
     // BBS:
@@ -3867,6 +3891,8 @@ bool GUI_App::on_init_network(bool try_backup)
         std::string country_code = app_config->get_country_code();
         m_agent->set_country_code(country_code);
         m_agent->start();
+        // Seed the flag for a restored session, so post_init() can queue its login event.
+        app_config->set_cloud_logged_in(m_agent->is_user_login(ORCA_CLOUD_PROVIDER));
         // Orca: disable Bambu telemetry up-front (before any login) so it never starts.
         check_track_enable();
     }
@@ -4141,30 +4167,34 @@ void GUI_App::select_machine(const std::string& agent_id)
     // Generate dev_id from host and port
     std::string dev_id = MachineObject::dev_id_from_address(print_host, port);
 
-    // Check if already exists by dev_id
-    MachineObject* existing = m_device_manager->get_local_machine(dev_id);
+    // The entry saved for this print host, which may update dev_id to the entry's own
+    MachineObject* existing = m_device_manager->find_local_machine_for_host(agent_id, dev_id);
 
-    // If not found by dev_id, search by full_addr
-    if (!existing) {
-        auto local_machines = m_device_manager->get_local_machinelist();
-        for (auto& [id, machine] : local_machines) {
-            if (machine && machine->get_dev_ip() == dev_id) {
-                existing = machine;
-                break;
-            }
-        }
+    // Orca: the print dialog blocks a printer whose type differs from the preset's model id, so the
+    // type must be that id, not the model name. A model no vendor profile lists has no id; the
+    // dialog accepts any printer then, and the name stays.
+    const std::string model_id = preset_bundle->printers.get_edited_preset().get_printer_type(preset_bundle);
+
+    // LAN discovery recorded the firmware's own model code ("F012") for this host; keep it on
+    // the printer record so the agent can recognise the hardware family without matching names.
+    std::string model_code;
+    if (agent_id == CREALITYPRINT_PRINTER_AGENT_ID) {
+        const std::string host = Http::get_host_from_url(print_host);
+        if (!host.empty())
+            model_code = CrealityHostDiscovery::model_code_for_ip(host);
+        if (model_code.empty())
+            model_code = CrealityPrint::model_code_for(model_id.empty() ? preset.config.opt_string("printer_model") : model_id);
     }
 
-    // If machine doesn't exist, create it first. The Orca agent never connects, so an entry saved
-    // under it holds no binding; re-insert it for the active agent, whose machine list can't see
-    // it otherwise. Entries bound by any other agent stay with that agent.
-    if (!existing || (existing->printer_agent_id == ORCA_PRINTER_AGENT_ID && agent_id != ORCA_PRINTER_AGENT_ID)) {
+    // If machine doesn't exist, create it first, or move it to the active agent
+    if (!existing || DeviceManager::local_machine_needs_rebind(*existing, agent_id)) {
         BBLocalMachine machine;
         machine.dev_id = dev_id;
         // We use dev_id as dev_ip to store the address (host:port)
         machine.dev_ip = dev_id;
         machine.dev_name = dev_id;
-        machine.printer_type = preset.config.opt_string("printer_model");
+        machine.printer_type = model_id.empty() ? preset.config.opt_string("printer_model") : model_id;
+        machine.model_code   = model_code;
 
         existing = m_device_manager->insert_local_device(
             machine, "lan", "free", "", access_code);
@@ -4177,6 +4207,11 @@ void GUI_App::select_machine(const std::string& agent_id)
     } else if (agent_id == MOONRAKER_PRINTER_AGENT_ID && existing->printer_agent_id == agent_id &&
                (!existing->has_access_right() || existing->get_access_code() != access_code)) {
         existing->set_access_code(access_code);
+    }
+    m_device_manager->migrate_local_machine_model(*existing, agent_id, preset.config.opt_string("printer_model"), model_id);
+    if (!model_code.empty() && existing->model_code != model_code) {
+        existing->model_code = model_code;
+        m_device_manager->update_local_machine(*existing);
     }
     existing->local_use_ssl = boost::istarts_with(print_host, "https://");
     select_dev(dev_id);
@@ -4786,7 +4821,7 @@ void GUI_App::ShowUserLogin(bool show, const std::string& provider)
         try {
             delete login_dlg;
             auto cloud_agent = m_agent->get_cloud_agent(provider);
-            login_dlg        = new ZUserLogin(cloud_agent);
+            login_dlg        = new ZUserLogin(cloud_agent, provider);
             login_dlg->ShowModal();
         } catch (std::exception &) {
             ;
@@ -4868,15 +4903,25 @@ void GUI_App::force_menu_update()
 #endif //_MSW_DARK_MODE
 #endif //__WINDOWS__
 
+#if defined(_MSW_DARK_MODE) && defined(__WINDOWS__)
+static BOOL CALLBACK retheme_tooltip_window(HWND hwnd, LPARAM)
+{
+    wchar_t class_name[32] = {};
+    if (GetClassNameW(hwnd, class_name, int(std::size(class_name))) != 0 &&
+        std::wcscmp(class_name, L"tooltips_class32") == 0)
+        NppDarkMode::SetDarkExplorerTheme(hwnd);
+    return TRUE;
+}
+#endif
+
 void GUI_App::force_colors_update()
 {
 #ifdef _MSW_DARK_MODE
 #ifdef __WINDOWS__
     NppDarkMode::SetDarkMode(dark_mode());
-#if wxVERSION_NUMBER < 3300
-    if (WXHWND wxHWND = wxToolTip::GetToolTipCtrl())
-        NppDarkMode::SetDarkExplorerTheme((HWND)wxHWND);
-#endif
+
+    // Retheme existing native tooltips after switching light/dark mode.
+    EnumThreadWindows(GetCurrentThreadId(), retheme_tooltip_window, 0);
     NppDarkMode::SetDarkTitleBar(mainframe->GetHWND());
 
 
@@ -4918,12 +4963,12 @@ void GUI_App::persist_window_geometry(wxTopLevelWindow *window, bool default_max
     const std::string name = into_u8(window->GetName());
 
     window->Bind(wxEVT_CLOSE_WINDOW, [=](wxCloseEvent &event) {
-        BOOST_LOG_TRIVIAL(info) << __FUNCTION__<< ": received wxEVT_CLOSE_WINDOW, trigger save for window_mainframe";
-        window_pos_save(window, "mainframe");
+        BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ": received wxEVT_CLOSE_WINDOW, trigger save for window_" << name;
+        window_pos_save(window, name);
         event.Skip();
     });
 
-    if (window_pos_restore(window, "mainframe", default_maximized)) {
+    if (window_pos_restore(window, name, default_maximized)) {
         on_window_geometry(window, [=]() {
             window_pos_sanitize(window);
         });
@@ -4939,7 +4984,7 @@ void GUI_App::load_project(wxWindow *parent, wxString& input_file) const
     input_file.Clear();
     wxFileDialog dialog(parent ? parent : GetTopWindow(),
         _L("Choose one file (3MF):"),
-        app_config->get_last_dir(), "",
+        from_u8(app_config->get_last_dir()), "",
         file_wildcards(FT_PROJECT), wxFD_OPEN | wxFD_FILE_MUST_EXIST);
 
     if (dialog.ShowModal() == wxID_OK)
@@ -4978,7 +5023,7 @@ void GUI_App::load_gcode(wxWindow* parent, wxString& input_file) const
     input_file.Clear();
     wxFileDialog dialog(parent ? parent : GetTopWindow(),
         _L("Choose one file (GCODE/3MF):"),
-        app_config->get_last_dir(), "",
+        from_u8(app_config->get_last_dir()), "",
         file_wildcards(FT_GCODE), wxFD_OPEN | wxFD_FILE_MUST_EXIST);
 
     if (dialog.ShowModal() == wxID_OK)
@@ -5103,6 +5148,7 @@ void GUI_App::request_user_logout(const std::string& provider/* = ORCA_CLOUD_PRO
 {
     if (m_agent && m_agent->is_user_login(provider)) {
         m_agent->user_logout(true, provider);
+        app_config->set_cloud_logged_in(m_agent->is_user_login(ORCA_CLOUD_PROVIDER));
 
         if (provider == get_printer_cloud_provider()) {
             m_agent->set_user_selected_machine("");
@@ -5197,7 +5243,8 @@ std::string GUI_App::handle_web_request(std::string cmd)
                 });
                 return "";
             }
-            if (app_config->get_stealth_mode() && stealth_blocked_login_commands.count(command_str)) {
+            // The setting only: an unfinished wizard must not block sign-in.
+            if (app_config->get_stealth_mode_setting() && stealth_blocked_login_commands.count(command_str)) {
                 CallAfter([this, command_str] {
                     MessageDialog dlg(mainframe,
                         _L("You are currently in Stealth Mode. To log into the Cloud, you need to disable Stealth Mode first."),
@@ -5822,6 +5869,8 @@ void GUI_App::on_cloud_web_session_minted(const std::string& state, uint64_t gen
 void GUI_App::on_user_login_handle(wxCommandEvent &evt)
 {
     if (!m_agent) { return; }
+    // Must precede the stealth check below.
+    app_config->set_cloud_logged_in(m_agent->is_user_login(ORCA_CLOUD_PROVIDER));
     if (app_config->get_stealth_mode()) {
         BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ": stealth mode enabled, skipping cloud connection";
         return;
@@ -8328,6 +8377,7 @@ bool GUI_App::load_language(wxString language, bool initial)
         }
     }
 
+    bool use_environment_locale = false;
     // Generic fallback chain for all platforms
     if (locale_language_info == nullptr || !wxLocale::IsAvailable(locale_language_info->Language)) {
         auto try_locale = [](const wxLanguageInfo* candidate) -> const wxLanguageInfo* {
@@ -8344,6 +8394,15 @@ bool GUI_App::load_language(wxString language, bool initial)
                                         % fallback_locale_info->CanonicalName.ToUTF8().data() % requested_language_code.ToUTF8().data();
             locale_language_info = fallback_locale_info;
         }
+#if !defined(_WIN32) && !defined(__APPLE__)
+        // Uses the environment's locale last, since wxLocale::IsAvailable() can't report it (the AppImage forces LC_ALL=C).
+        else if (locale_t environment_locale = newlocale(LC_ALL_MASK, "", locale_t(0))) {
+            freelocale(environment_locale);
+            use_environment_locale = true;
+            BOOST_LOG_TRIVIAL(info) << boost::format("No locale for %1% or its fallbacks is installed. Using the environment locale instead.")
+                                        % requested_language_code.ToUTF8().data();
+        }
+#endif
     }
 
     if (initial) {
@@ -8380,9 +8439,10 @@ bool GUI_App::load_language(wxString language, bool initial)
         //}
     }
 
-	BOOST_LOG_TRIVIAL(trace) << boost::format("Switching wxLocales to %1%") % locale_language_info->CanonicalName.ToUTF8().data();
+    const std::string locale_name = use_environment_locale ? "the environment locale" : into_u8(locale_language_info->CanonicalName);
+	BOOST_LOG_TRIVIAL(trace) << boost::format("Switching wxLocales to %1%") % locale_name;
 
-    if (!wxLocale::IsAvailable(locale_language_info->Language)) {
+    if (!use_environment_locale && !wxLocale::IsAvailable(locale_language_info->Language)) {
     	// Loading the language dictionary failed.
 	    wxString message = wxString::Format(_L("Switching Orca Slicer to language %s failed."), requested_language_code);
 #if !defined(_WIN32) && !defined(__APPLE__)
@@ -8402,10 +8462,13 @@ bool GUI_App::load_language(wxString language, bool initial)
     //FIXME wxWidgets cause havoc if the current locale is deleted. We just forget it causing memory leaks for now.
     m_wxLocale.release();
     m_wxLocale = Slic3r::make_unique<wxLocale>();
-    m_wxLocale->Init(locale_language_info->Language);
+    // Defers the wxstd catalog until after SetLanguage() below, so it matches the dictionary's language.
+    if (!m_wxLocale->Init(use_environment_locale ? wxLANGUAGE_DEFAULT : locale_language_info->Language, wxLOCALE_DONT_LOAD_DEFAULT))
+        BOOST_LOG_TRIVIAL(error) << boost::format("Failed to set the locale to %1%") % locale_name;
     // Override language at the active wxTranslations class (which is stored in the active m_wxLocale)
     // to load possibly different dictionary, for example, load Czech dictionary for Slovak language.
     wxTranslations::Get()->SetLanguage(language_dict);
+    wxTranslations::Get()->AddStdCatalog();
     m_wxLocale->AddCatalog(SLIC3R_APP_KEY);
     m_active_language_code = requested_language_code;
     m_imgui->set_language(into_u8(requested_language_code));
@@ -9772,19 +9835,34 @@ bool GUI_App::window_pos_restore(wxTopLevelWindow* window, const std::string &na
     }
 
     const wxRect& rect = metrics->get_rect();
+    const bool    maximized = metrics->get_maximized();
 #if defined(__WXGTK__)
+    const bool on_x11 = !Slic3r::GUI::is_running_on_wayland();
     // On Wayland, SetPosition() is a no-op for top-level windows.
-    // Only restore size and maximize state.
-    if (!Slic3r::GUI::is_running_on_wayland())
+    if (on_x11)
+#else
+    constexpr bool on_x11 = false;
 #endif
         window->SetPosition(rect.GetPosition());
-    window->SetSize(rect.GetSize());
-    window->Maximize(metrics->get_maximized());
+    // The rect saved for a maximized window is the maximized one. On X11 an
+    // undecorated window that resizes itself to exactly the monitor rect is turned
+    // into a fullscreen window by Mutter based WMs; the other ports need the resize
+    // to give Restore Down the saved normal size. #17191
+    if (! on_x11 || ! maximized)
+        window->SetSize(rect.GetSize());
+    window->Maximize(maximized);
     return true;
 }
 
 void GUI_App::window_pos_sanitize(wxTopLevelWindow* window)
 {
+#if defined(__WXGTK__)
+    // On X11, moving or resizing a maximized or fullscreen window is read as a
+    // fullscreen request by Mutter based WMs. #17191
+    if (!Slic3r::GUI::is_running_on_wayland() && (window->IsMaximized() || window->IsFullScreen()))
+        return;
+#endif
+
     /*unsigned*/int display_idx = wxDisplay::GetFromWindow(window);
     wxRect display;
     if (display_idx == wxNOT_FOUND) {

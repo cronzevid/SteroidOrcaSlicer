@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: \n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-21 12:24+0800\n"
+"POT-Creation-Date: 2026-12-27 15:26+0800\n"
 "PO-Revision-Date: 2026-07-02 14:13+0300\n"
 "Last-Translator: Gintaras Kučinskas <sharanchius@gmail.com>\n"
 "Language-Team: \n"
@@ -2315,6 +2315,11 @@ msgstr ""
 "Nepavyko įdiegti „Microsoft WebView2 Runtime“.\n"
 "Kai kurios funkcijos, įskaitant nustatymų vedlį, gali būti rodomos tuščios, kol jis neįdiegtas.\n"
 "Įdiekite jį rankiniu būdu iš %1% ir paleiskite Orca Slicer iš naujo."
+
+# AI Translated
+#, boost-format
+msgid "Unable to create the data directory %1%: %2%"
+msgstr "Nepavyko sukurti duomenų aplanko %1%: %2%"
 
 #, c-format, boost-format
 msgid "Resources path does not exist or is not a directory: %s"
@@ -5504,10 +5509,6 @@ msgstr "Nustatykite nenulinį reto užpildo tankį arba naudokite viršutinio ar
 # AI Translated
 msgid "Disable spiral vase mode and set top shell layers above zero to edit top shell thickness."
 msgstr "Išjunkite spiralinės vazos režimą ir nustatykite viršutinio apvalkalo sluoksnių skaičių didesnį už nulį, kad galėtumėte keisti viršutinio apvalkalo storį."
-
-# AI Translated
-msgid "Disable spiral vase mode and set bottom shell layers above zero to edit bottom shell thickness."
-msgstr "Išjunkite spiralinės vazos režimą ir nustatykite apatinio apvalkalo sluoksnių skaičių didesnį už nulį, kad galėtumėte keisti apatinio apvalkalo storį."
 
 # AI Translated
 msgid "Set default acceleration above zero to edit acceleration for individual extrusion roles."
@@ -9591,8 +9592,8 @@ msgid "Span"
 msgstr "Span"
 
 # AI Translated
-msgid "Drives every sliced path. Always tool 0 — use Tool 0 Position above to choose which corner of the bed it occupies. It cannot be moved from the grid."
-msgstr "Valdo visas sluoksniuotas trajektorijas. Visada įrankis 0 — parinktimi „Įrankio 0 padėtis“ aukščiau pasirinkite, kurį pagrindo kampą jis užima. Jo negalima perkelti tinklelyje."
+msgid "Drives every sliced path. Always tool 1 — use Tool 1 Position above to choose which corner of the bed it occupies. It cannot be moved from the grid."
+msgstr "Valdo visas sluoksniuotas trajektorijas. Visada įrankis 1 — parinktimi „Įrankio 1 padėtis“ aukščiau pasirinkite, kurį pagrindo kampą jis užima. Jo negalima perkelti tinklelyje."
 
 # AI Translated
 msgid "Follows the Primary at the firmware level, printing the same paths offset into its own zone."
@@ -10744,6 +10745,11 @@ msgstr "Trikampių: %1%\n"
 
 msgid "Use \"Fix Model\" to repair the mesh."
 msgstr "Naudokite funkciją „Sutaisyti modelį“, kad pataisytumėte dalį."
+
+#. TRN %1%: plate number, %2%: filament number, %3%: filament preset name, %4%: build plate type, such as "Textured PEI Plate"
+#, boost-format
+msgid "Plate %1%: filament %2% (%3%) has a bed temperature of 0 on the %4%. Filament presets use 0 for plates that do not suit the filament; if you did not set it on purpose, choose another plate."
+msgstr ""
 
 #, c-format, boost-format
 msgid "Plate %d: %s is not suggested for use printing filament %s (%s). If you still want to do this print job, please set this filament's bed temperature to a number that is not zero."
@@ -15491,13 +15497,13 @@ msgid "Multi-color prints in IDEX/IQEX parallel modes require a Span tool on the
 msgstr "Daugiaspalviam spausdinimui IDEX/IQEX lygiagrečiuose režimuose pagrindinio įrankio portale reikia Span įrankio — be jo režimas neapibrėžia daugiaspalvio spausdinimo partnerio tame pačiame portale. Sumažinkite spaudinį iki vienos gijos, perjunkite į režimą „Pagrindinis“ arba atverkite spausdintuvo nustatymų IDEX/IQEX režimų redaktorių ir pažymėkite pagrindinio įrankio portale esantį įrankį kaip Span."
 
 # AI Translated
-#. TRN %1% is a list of tools such as "T0/T1", %2% a filament number.
+#. TRN %1% is a list of tools such as "T1/T2", %2% a filament number.
 #, boost-format
 msgid "In this Span mode, colors are printed only by %1%, but filament %2% isn't routed to any tool. Use filaments routed to %1%, or switch this plate to Primary mode."
 msgstr "Šiame Span režime spalvomis spausdina tik %1%, tačiau gija %2% nenukreipta į jokį įrankį. Naudokite gijas, nukreiptas į %1%, arba perjunkite šią plokštę į režimą „Pagrindinis“."
 
 # AI Translated
-#. TRN %1% is a list of tools such as "T0/T1", %2% a filament number, %3% a tool number.
+#. TRN %1% is a list of tools such as "T1/T2", %2% a filament number, %3% a tool number.
 #, boost-format
 msgid "In this Span mode, colors are printed only by %1%, but filament %2% is routed to T%3%. Use filaments routed to %1%, or switch this plate to Primary mode."
 msgstr "Šiame Span režime spalvomis spausdina tik %1%, tačiau gija %2% nukreipta į T%3%. Naudokite gijas, nukreiptas į %1%, arba perjunkite šią plokštę į režimą „Pagrindinis“."
@@ -20549,12 +20555,12 @@ msgid "Number of independent toolheads per gantry along X. 2 for IDEX-style."
 msgstr "Nepriklausomų spausdinimo galvučių skaičius viename portale išilgai X. 2 – IDEX tipo sistemoms."
 
 # AI Translated
-msgid "Tool 0 Position"
-msgstr "Įrankio 0 padėtis"
+msgid "Tool 1 Position"
+msgstr "Įrankio 1 padėtis"
 
 # AI Translated
-msgid "Physical position on the bed where tool T0 (index 0) is located. Determines how tool indices map to bed zones. For single-gantry setups (IDEX) only left/right matters; for dual-gantry setups (IQEX) all four corners are selectable (front = lower Y / near the operator, rear = higher Y / back of machine)."
-msgstr "Fizinė padėtis ant pagrindo, kurioje yra įrankis T0 (indeksas 0). Nustato, kaip įrankių indeksai susiejami su pagrindo zonomis. Vieno portalo sistemose (IDEX) svarbu tik kairė / dešinė; dviejų portalų sistemose (IQEX) galima pasirinkti bet kurį iš keturių kampų (priekis = mažesnė Y / arčiau operatoriaus, galas = didesnė Y / įrenginio gale)."
+msgid "Physical position on the bed where tool T1 is located. Determines how tool indices map to bed zones. For single-gantry setups (IDEX) only left/right matters; for dual-gantry setups (IQEX) all four corners are selectable (front = lower Y / near the operator, rear = higher Y / back of machine)."
+msgstr "Fizinė padėtis ant pagrindo, kurioje yra įrankis T1. Nustato, kaip įrankių indeksai susiejami su pagrindo zonomis. Vieno portalo sistemose (IDEX) svarbu tik kairė / dešinė; dviejų portalų sistemose (IQEX) galima pasirinkti bet kurį iš keturių kampų (priekis = mažesnė Y / arčiau operatoriaus, galas = didesnė Y / įrenginio gale)."
 
 # AI Translated
 msgid "Nozzle Clearance X"
@@ -21067,8 +21073,8 @@ msgid "Infinite Y axis"
 msgstr "Begalinė Y ašis"
 
 # AI Translated
-msgid "Enable infinite Y axis for belt printers. When enabled, the Y axis build volume limit is effectively removed, allowing objects of any length to be printed along the belt direction."
-msgstr "Įjungti begalinę Y ašį juostiniams spausdintuvams. Kai įjungta, Y ašies spausdinimo tūrio apribojimas praktiškai panaikinamas, todėl išilgai juostos galima spausdinti bet kokio ilgio objektus."
+msgid "Lets parts run past the end of the bed along the belt, so they can be longer than the bed. The edge where printing starts and the bed width are still checked."
+msgstr "Leidžia dalims išilgai juostos tęstis už pagrindo galo, todėl jos gali būti ilgesnės už pagrindą. Kraštas, nuo kurio pradedama spausdinti, ir pagrindo plotis vis tiek tikrinami."
 
 # AI Translated
 msgid "Belt tilt axis"
@@ -24771,6 +24777,11 @@ msgid "Enable IFS"
 msgstr "Įjungti IFS"
 
 # AI Translated
+# Needs human review: Checkbox in the Flashforge send dialog that turns on the Creator 5 firmware's own flow calibration before the print; check the wording against the printer's own name for it.
+msgid "Flow calibration"
+msgstr "Srauto kalibravimas"
+
+# AI Translated
 #, c-format, boost-format
 msgid "Detected %d IFS slot on printer."
 msgid_plural "Detected %d IFS slots on printer."
@@ -25347,14 +25358,8 @@ msgstr ""
 "Naudotojo gijos profilių rinkinys.\n"
 "Galima bendrinti su kitais."
 
-msgid "Only display printers with changes to printer, filament, and process presets are displayed."
-msgstr "Rodomi tik tie spausdintuvai, kurių spausdintuvo, kaitinamojo siūlo ir proceso išankstinių nustatymų (angl. *presets*) pakeitimai buvo atlikti."
-
 msgid "Only display the filament names with changes to filament presets."
 msgstr "Rodyti tik tuos gijų pavadinimus, kurių gijos profiliai buvo pakeisti."
-
-msgid "Only printer names with user printer presets will be displayed, and each preset you choose will be exported as a ZIP archive."
-msgstr "Bus rodomi tik tie spausdintuvų pavadinimai, kurie turi naudotojo sukurtų profilių, o kiekvienas pasirinktas profilis bus eksportuotas kaip ZIP failas."
 
 msgid ""
 "Only the filament names with user filament presets will be displayed,\n"
@@ -38842,3 +38847,17 @@ msgid ""
 msgstr ""
 "Venkite deformacijų (warping)\n"
 "Ar žinojote, kad spausdinant medžiagas, kurios yra linkusios trauktis ir riestis (pvz., ABS), tinkamas kaitinamojo pagrindo temperatūros padidinimas gali sumažinti deformacijų (warping) tikimybę?"
+
+# AI Translated
+#~ msgid "Enable infinite Y axis for belt printers. When enabled, the Y axis build volume limit is effectively removed, allowing objects of any length to be printed along the belt direction."
+#~ msgstr "Įjungti begalinę Y ašį juostiniams spausdintuvams. Kai įjungta, Y ašies spausdinimo tūrio apribojimas praktiškai panaikinamas, todėl išilgai juostos galima spausdinti bet kokio ilgio objektus."
+
+# AI Translated
+#~ msgid "Disable spiral vase mode and set bottom shell layers above zero to edit bottom shell thickness."
+#~ msgstr "Išjunkite spiralinės vazos režimą ir nustatykite apatinio apvalkalo sluoksnių skaičių didesnį už nulį, kad galėtumėte keisti apatinio apvalkalo storį."
+
+#~ msgid "Only display printers with changes to printer, filament, and process presets are displayed."
+#~ msgstr "Rodomi tik tie spausdintuvai, kurių spausdintuvo, kaitinamojo siūlo ir proceso išankstinių nustatymų (angl. *presets*) pakeitimai buvo atlikti."
+
+#~ msgid "Only printer names with user printer presets will be displayed, and each preset you choose will be exported as a ZIP archive."
+#~ msgstr "Bus rodomi tik tie spausdintuvų pavadinimai, kurie turi naudotojo sukurtų profilių, o kiekvienas pasirinktas profilis bus eksportuotas kaip ZIP failas."

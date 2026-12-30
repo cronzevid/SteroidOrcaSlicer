@@ -3,7 +3,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: Orca Slicer\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-21 12:24+0800\n"
+"POT-Creation-Date: 2026-12-27 15:26+0800\n"
 "PO-Revision-Date: \n"
 "Last-Translator: \n"
 "Language-Team: \n"
@@ -2410,6 +2410,11 @@ msgstr ""
 "Microsoft WebView2 Runtimeをインストールできませんでした。\n"
 "インストールされるまで、セットアップウィザードを含む一部の機能が空白で表示される場合があります。\n"
 "%1% から手動でインストールし、Orca Slicerを再起動してください。"
+
+# AI Translated
+#, boost-format
+msgid "Unable to create the data directory %1%: %2%"
+msgstr "データディレクトリ%1%を作成できません: %2%"
 
 #, c-format, boost-format
 msgid "Resources path does not exist or is not a directory: %s"
@@ -5700,10 +5705,6 @@ msgstr "この設定を編集するには、「スパース インフィル密�
 # AI Translated
 msgid "Disable spiral vase mode and set top shell layers above zero to edit top shell thickness."
 msgstr "「上面厚さ」を編集するには、スパイラルモードを無効にし、「上面層数」を0より大きい値に設定してください。"
-
-# AI Translated
-msgid "Disable spiral vase mode and set bottom shell layers above zero to edit bottom shell thickness."
-msgstr "「底面厚さ」を編集するには、スパイラルモードを無効にし、「底面層数」を0より大きい値に設定してください。"
 
 # AI Translated
 msgid "Set default acceleration above zero to edit acceleration for individual extrusion roles."
@@ -9862,8 +9863,8 @@ msgid "Span"
 msgstr "Span"
 
 # AI Translated
-msgid "Drives every sliced path. Always tool 0 — use Tool 0 Position above to choose which corner of the bed it occupies. It cannot be moved from the grid."
-msgstr "スライスされたすべてのパスを実行します。常にツール0です。ベッドのどの隅に配置するかは、上の「ツール0の位置」で選択します。グリッドから移動することはできません。"
+msgid "Drives every sliced path. Always tool 1 — use Tool 1 Position above to choose which corner of the bed it occupies. It cannot be moved from the grid."
+msgstr "スライスされたすべてのパスを実行します。常にツール1です。ベッドのどの隅に配置するかは、上の「ツール1の位置」で選択します。グリッドから移動することはできません。"
 
 # AI Translated
 msgid "Follows the Primary at the firmware level, printing the same paths offset into its own zone."
@@ -11036,6 +11037,11 @@ msgstr "三角形: %1% 個\n"
 # AI Translated
 msgid "Use \"Fix Model\" to repair the mesh."
 msgstr "メッシュを修復するには「モデルを修復」を使用してください。"
+
+#. TRN %1%: plate number, %2%: filament number, %3%: filament preset name, %4%: build plate type, such as "Textured PEI Plate"
+#, boost-format
+msgid "Plate %1%: filament %2% (%3%) has a bed temperature of 0 on the %4%. Filament presets use 0 for plates that do not suit the filament; if you did not set it on purpose, choose another plate."
+msgstr ""
 
 #, c-format, boost-format
 msgid "Plate %d: %s is not suggested for use printing filament %s (%s). If you still want to do this print job, please set this filament's bed temperature to a number that is not zero."
@@ -15992,13 +15998,13 @@ msgid "Multi-color prints in IDEX/IQEX parallel modes require a Span tool on the
 msgstr "IDEX/IQEX並列モードでのマルチカラー印刷には、プライマリのガントリー上にSpanツールが必要です。Spanツールがないと、このモードには同じガントリー内のマルチカラーパートナーが定義されません。印刷を単一のフィラメントにするか、プライマリ (Primary) モードに切り替えるか、プリンター設定のIDEX/IQEXモードエディターを開いてプライマリのガントリー上のツールをSpanに指定してください。"
 
 # AI Translated
-#. TRN %1% is a list of tools such as "T0/T1", %2% a filament number.
+#. TRN %1% is a list of tools such as "T1/T2", %2% a filament number.
 #, boost-format
 msgid "In this Span mode, colors are printed only by %1%, but filament %2% isn't routed to any tool. Use filaments routed to %1%, or switch this plate to Primary mode."
 msgstr "このSpanモードで色を印刷できるのは%1%のみですが、フィラメント%2%はどのツールにも割り当てられていません。%1%に割り当てられたフィラメントを使用するか、このプレートをプライマリ (Primary) モードに切り替えてください。"
 
 # AI Translated
-#. TRN %1% is a list of tools such as "T0/T1", %2% a filament number, %3% a tool number.
+#. TRN %1% is a list of tools such as "T1/T2", %2% a filament number, %3% a tool number.
 #, boost-format
 msgid "In this Span mode, colors are printed only by %1%, but filament %2% is routed to T%3%. Use filaments routed to %1%, or switch this plate to Primary mode."
 msgstr "このSpanモードで色を印刷できるのは%1%のみですが、フィラメント%2%はT%3%に割り当てられています。%1%に割り当てられたフィラメントを使用するか、このプレートをプライマリ (Primary) モードに切り替えてください。"
@@ -21608,12 +21614,12 @@ msgid "Number of independent toolheads per gantry along X. 2 for IDEX-style."
 msgstr "X方向に並ぶ、ガントリーあたりの独立したツールヘッドの数です。IDEX方式では2です。"
 
 # AI Translated
-msgid "Tool 0 Position"
-msgstr "ツール0の位置"
+msgid "Tool 1 Position"
+msgstr "ツール1の位置"
 
 # AI Translated
-msgid "Physical position on the bed where tool T0 (index 0) is located. Determines how tool indices map to bed zones. For single-gantry setups (IDEX) only left/right matters; for dual-gantry setups (IQEX) all four corners are selectable (front = lower Y / near the operator, rear = higher Y / back of machine)."
-msgstr "ツールT0 (インデックス0) が配置されているベッド上の物理的な位置です。ツールのインデックスとベッドのゾーンの対応を決定します。シングルガントリー構成 (IDEX) では左右のみが関係し、デュアルガントリー構成 (IQEX) では4隅すべてを選択できます (前 = Yが小さい側 / オペレーター側、後ろ = Yが大きい側 / マシンの奥)。"
+msgid "Physical position on the bed where tool T1 is located. Determines how tool indices map to bed zones. For single-gantry setups (IDEX) only left/right matters; for dual-gantry setups (IQEX) all four corners are selectable (front = lower Y / near the operator, rear = higher Y / back of machine)."
+msgstr "ツールT1が配置されているベッド上の物理的な位置です。ツールのインデックスとベッドのゾーンの対応を決定します。シングルガントリー構成 (IDEX) では左右のみが関係し、デュアルガントリー構成 (IQEX) では4隅すべてを選択できます (前 = Yが小さい側 / オペレーター側、後ろ = Yが大きい側 / マシンの奥)。"
 
 # AI Translated
 msgid "Nozzle Clearance X"
@@ -22170,8 +22176,8 @@ msgid "Infinite Y axis"
 msgstr "無限Y軸"
 
 # AI Translated
-msgid "Enable infinite Y axis for belt printers. When enabled, the Y axis build volume limit is effectively removed, allowing objects of any length to be printed along the belt direction."
-msgstr "ベルトプリンターで無限Y軸を有効にします。有効にすると、Y軸方向のビルドボリュームの制限が実質的になくなり、ベルト方向に任意の長さのオブジェクトを印刷できます。"
+msgid "Lets parts run past the end of the bed along the belt, so they can be longer than the bed. The edge where printing starts and the bed width are still checked."
+msgstr "パーツがベルト方向にベッドの端を越えることを許可し、ベッドより長いパーツを配置できるようにします。印刷を開始する側の端とベッドの幅は引き続きチェックされます。"
 
 # AI Translated
 msgid "Belt tilt axis"
@@ -26154,6 +26160,11 @@ msgid "Enable IFS"
 msgstr "IFSを有効化"
 
 # AI Translated
+# Needs human review: Checkbox in the Flashforge send dialog that turns on the Creator 5 firmware's own flow calibration before the print; check the wording against the printer's own name for it.
+msgid "Flow calibration"
+msgstr "流量キャリブレーション"
+
+# AI Translated
 #, c-format, boost-format
 msgid "Detected %d IFS slot on printer."
 msgid_plural "Detected %d IFS slots on printer."
@@ -26761,14 +26772,8 @@ msgstr ""
 "ユーザーのフィラメントプリセット一式です。\n"
 "他のユーザーと共有できます。"
 
-msgid "Only display printers with changes to printer, filament, and process presets are displayed."
-msgstr "プリンタ、フィラメント、プロセスプリセットに変更があるプリンタのみが表示されます。"
-
 msgid "Only display the filament names with changes to filament presets."
 msgstr "フィラメントプリセットを変更したフィラメント名のみを表示します。"
-
-msgid "Only printer names with user printer presets will be displayed, and each preset you choose will be exported as a ZIP archive."
-msgstr "ユーザープリンタプリセットを持つプリンタ名のみが表示され、選択した各プリセットがZIPとしてエクスポートされます。"
 
 msgid ""
 "Only the filament names with user filament presets will be displayed,\n"
@@ -40270,3 +40275,17 @@ msgid ""
 msgstr ""
 "反りを避ける\n"
 "ABSのような反りやすい素材を印刷する場合、ヒートベッドの温度を適切に上げることで、反りが発生する確率を下げることができることをご存知ですか？"
+
+# AI Translated
+#~ msgid "Enable infinite Y axis for belt printers. When enabled, the Y axis build volume limit is effectively removed, allowing objects of any length to be printed along the belt direction."
+#~ msgstr "ベルトプリンターで無限Y軸を有効にします。有効にすると、Y軸方向のビルドボリュームの制限が実質的になくなり、ベルト方向に任意の長さのオブジェクトを印刷できます。"
+
+# AI Translated
+#~ msgid "Disable spiral vase mode and set bottom shell layers above zero to edit bottom shell thickness."
+#~ msgstr "「底面厚さ」を編集するには、スパイラルモードを無効にし、「底面層数」を0より大きい値に設定してください。"
+
+#~ msgid "Only display printers with changes to printer, filament, and process presets are displayed."
+#~ msgstr "プリンタ、フィラメント、プロセスプリセットに変更があるプリンタのみが表示されます。"
+
+#~ msgid "Only printer names with user printer presets will be displayed, and each preset you choose will be exported as a ZIP archive."
+#~ msgstr "ユーザープリンタプリセットを持つプリンタ名のみが表示され、選択した各プリセットがZIPとしてエクスポートされます。"

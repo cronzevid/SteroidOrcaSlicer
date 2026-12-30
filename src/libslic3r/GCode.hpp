@@ -236,6 +236,10 @@ struct LayerResult {
     static LayerResult make_nop_layer_result() { return {"", std::numeric_limits<size_t>::max(), false, false, true}; }
 };
 
+// The exclude-object label for one instance, with the characters Klipper cannot parse replaced.
+// GCode::instance_name() caches the result per instance.
+std::string get_instance_name(const PrintObject *object, size_t inst_id);
+
 class GCode {
 
 public:
@@ -253,6 +257,7 @@ public:
         //m_volumetric_speed(0),
         m_last_pos_defined(false),
         m_last_extrusion_role(erNone),
+        m_last_notgapfill_extrusion_role(erNone),
         m_last_width(0.0f),
 #if ENABLE_GCODE_VIEWER_DATA_CHECKING
         m_last_mm3_per_mm(0.0),

@@ -1475,8 +1475,11 @@ WipeTower::ToolChangeResult WipeTower2::tool_change(size_t tool)
     if (m_current_tool < m_used_filament_length.size())
         m_used_filament_length[m_current_tool] += writer.get_and_reset_used_filament_length();
 
+    WipeTower::ToolChangeResult result = construct_tcr(writer, false, old_tool, false, interface_layer);
+    // Read before clearing m_skip_ramming: a skipped ram extrudes nothing on the tower either.
+    result.unretract_on_arrival = tool_ramming_enabled(old_tool);
     m_skip_ramming = false;
-    return construct_tcr(writer, false, old_tool, false, interface_layer);
+    return result;
 }
 
 

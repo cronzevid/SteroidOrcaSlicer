@@ -70,8 +70,13 @@ public:
     // process exit to end, rather than keeping a closing app alive.
     void shutdown();
 
+    // True once Windows is ending the process, when every other thread is killed and the locks they held are
+    // never released.
+    static bool process_exiting();
+
     // Runs the threading atexit hooks, which end idle worker threads, then waits for Python's
     // non-daemon threads to end, up to timeout in all, and returns how many are still running.
+    // A hook thread still running, this call's or one an earlier call gave up on, counts as one.
     // The caller must hold the GIL. Public so tests can reach it: shutdown() itself can
     // only run once per process.
     static int join_non_daemon_threads(std::chrono::milliseconds timeout);
@@ -103,7 +108,7 @@ public:
                        const std::vector<std::string>& plugin_paths,
                        const std::vector<std::string>& plugin_modules);
 
-    // Destructor finalizes Python if shutdown() was not called explicitly.
+    // Finalizes Python if shutdown() was not called, unless Windows is already ending the process.
     ~PythonInterpreter();
 
 private:

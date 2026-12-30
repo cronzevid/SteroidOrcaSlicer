@@ -503,6 +503,11 @@ public:
                                                                                                int                extruder_id,
                                                                                                NozzleVolumeType   nozzle_volume_type);
     Preset *                    get_similar_printer_preset(std::string printer_model, std::string printer_variant);
+    // ORCA: the variant a printer preset stands for where a nozzle is picked: its printer_variant, or its nozzle
+    // diameter when it is a user preset that changed the nozzle and kept the variant of the preset it is based on.
+    static std::string          printer_preset_variant(const Preset &preset);
+    // ORCA: the preset of the selected printer's variant `printer_variant` a pick of the nozzle switches to.
+    Preset *                    get_printer_preset_of_variant(const std::string &printer_variant);
 
     PresetCollection            prints;
     PresetCollection            sla_prints;
@@ -968,6 +973,12 @@ private:
 };
 
 ENABLE_ENUM_BITMASK_OPERATORS(PresetBundle::LoadConfigBundleAttribute)
+
+// GUI overload of effective_physical_extruder_map() (PrintConfig.hpp): resolves the effective pem
+// from a live PresetBundle using the project_config → printer preset fallback. Use this instead of
+// open-coding the lookup at ghost-color, tooltip, click-gate and cache-key call sites so they all
+// agree with what the slicer sees.
+ConfigOptionInts effective_physical_extruder_map(const PresetBundle& pb);
 
 } // namespace Slic3r
 

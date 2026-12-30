@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: OrcaSlicer V2.5.0\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-21 12:24+0800\n"
+"POT-Creation-Date: 2026-12-27 15:26+0800\n"
 "PO-Revision-Date: 2026-02-25 13:38+0300\n"
 "Last-Translator: Felix14_v2\n"
 "Language-Team: Felix14_v2 (ДС/ТГ: @felix14_v2, почта: aleks111001@list.ru), Andylg <andylg@yandex.ru>\n"
@@ -2252,6 +2252,11 @@ msgstr ""
 "Не удалось установить среду выполнения WebView2.\n"
 "Некоторые страницы (такие как мастер настройки) будут недоступны до момента установки.\n"
 "Необходимо выполнить установку в ручном режиме с %1% и перезапустить OrcaSlicer."
+
+# AI Translated
+#, boost-format
+msgid "Unable to create the data directory %1%: %2%"
+msgstr "Не удалось создать каталог данных %1%: %2%"
 
 #, c-format, boost-format
 msgid "Resources path does not exist or is not a directory: %s"
@@ -5350,10 +5355,6 @@ msgstr "Задайте ненулевую плотность заполнени�
 # AI Translated
 msgid "Disable spiral vase mode and set top shell layers above zero to edit top shell thickness."
 msgstr "Отключите режим вазы и задайте для «Сплошных слоёв сверху» значение больше нуля, чтобы изменить толщину оболочки сверху."
-
-# AI Translated
-msgid "Disable spiral vase mode and set bottom shell layers above zero to edit bottom shell thickness."
-msgstr "Отключите режим вазы и задайте для «Сплошных слоёв снизу» значение больше нуля, чтобы изменить толщину оболочки снизу."
 
 msgid "Set default acceleration above zero to edit acceleration for individual extrusion roles."
 msgstr "Задайте для ускорения «По умолчанию» значение больше нуля, чтобы изменить ускорения для отдельных типов линий."
@@ -9286,8 +9287,8 @@ msgctxt "IDEX/IQEX role"
 msgid "Span"
 msgstr "Парная"
 
-msgid "Drives every sliced path. Always tool 0 — use Tool 0 Position above to choose which corner of the bed it occupies. It cannot be moved from the grid."
-msgstr "Служит источником информации о перемещениях. Роль может быть назначена только на T0; для смены позиции воспользуйтесь настройкой «Положение инструмента 0»."
+msgid "Drives every sliced path. Always tool 1 — use Tool 1 Position above to choose which corner of the bed it occupies. It cannot be moved from the grid."
+msgstr "Служит источником информации о перемещениях. Роль может быть назначена только на T1; для смены позиции воспользуйтесь настройкой «Положение инструмента 1»."
 
 msgid "Follows the Primary at the firmware level, printing the same paths offset into its own zone."
 msgstr "Повторяет движения основной головы на уровне прошивки, печатая такие же линии в своей зоне."
@@ -10392,6 +10393,11 @@ msgstr "Треугольников: %1%\n"
 
 msgid "Use \"Fix Model\" to repair the mesh."
 msgstr "Используйте «Восстановить» для исправления сетки."
+
+#. TRN %1%: plate number, %2%: filament number, %3%: filament preset name, %4%: build plate type, such as "Textured PEI Plate"
+#, boost-format
+msgid "Plate %1%: filament %2% (%3%) has a bed temperature of 0 on the %4%. Filament presets use 0 for plates that do not suit the filament; if you did not set it on purpose, choose another plate."
+msgstr ""
 
 # AI Translated
 # Needs human review: Reordered so the placeholders follow the English order (plate, bed type, filament number, filament name); check the wording.
@@ -15009,12 +15015,12 @@ msgstr "В данном режиме параллельная печать ра�
 msgid "Multi-color prints in IDEX/IQEX parallel modes require a Span tool on the primary's gantry — without one, the mode doesn't declare a within-gantry multicolor partner. Either reduce the print to a single filament, switch to Primary mode, or open the printer settings IDEX/IQEX Modes editor and mark a tool on the primary's gantry as Span."
 msgstr "Параллельная печать разноцветных моделей на принтерах IQEX требует настройки парной головы на той же балке. Без назначенной пары этот режим не сможет подготовить параллельную печать двумя соседними головами на разных балках. Назначьте парную голову рядом с основной в настройках IMEX, переключитесь в основной режим или сделайте модель отноцветной."
 
-#. TRN %1% is a list of tools such as "T0/T1", %2% a filament number.
+#. TRN %1% is a list of tools such as "T1/T2", %2% a filament number.
 #, boost-format
 msgid "In this Span mode, colors are printed only by %1%, but filament %2% isn't routed to any tool. Use filaments routed to %1%, or switch this plate to Primary mode."
 msgstr "В парном режиме разными цветами печатают только %1%, но материал %2% не подаётся ни в одну голову. Переключите стол в основной режим или назначьте материалы, подаваемые в %1%."
 
-#. TRN %1% is a list of tools such as "T0/T1", %2% a filament number, %3% a tool number.
+#. TRN %1% is a list of tools such as "T1/T2", %2% a filament number, %3% a tool number.
 #, boost-format
 msgid "In this Span mode, colors are printed only by %1%, but filament %2% is routed to T%3%. Use filaments routed to %1%, or switch this plate to Primary mode."
 msgstr "В парном режиме разными цветами печатают только %1%, но материал %2% подаётся в T%3%. Переключите стол в основной режим или назначьте материалы, подаваемые в %1%."
@@ -20153,11 +20159,11 @@ msgstr "Голов на балке"
 msgid "Number of independent toolheads per gantry along X. 2 for IDEX-style."
 msgstr "Количество независимых печатающих голов на одной направляющей оси X. 2 для IDEX-подобных."
 
-msgid "Tool 0 Position"
-msgstr "Положение инструмента 0"
+msgid "Tool 1 Position"
+msgstr "Положение инструмента 1"
 
-msgid "Physical position on the bed where tool T0 (index 0) is located. Determines how tool indices map to bed zones. For single-gantry setups (IDEX) only left/right matters; for dual-gantry setups (IQEX) all four corners are selectable (front = lower Y / near the operator, rear = higher Y / back of machine)."
-msgstr "Физическое положение головы с индексом 0 на столе (T0). Определяет нумерацию голов и их зон. Для принтеров с одной балкой доступен только выбор стороны; для принтеров с двумя балками можно выбрать конкретный угол."
+msgid "Physical position on the bed where tool T1 is located. Determines how tool indices map to bed zones. For single-gantry setups (IDEX) only left/right matters; for dual-gantry setups (IQEX) all four corners are selectable (front = lower Y / near the operator, rear = higher Y / back of machine)."
+msgstr "Физическое положение головы T1 на столе. Определяет нумерацию голов и их зон. Для принтеров с одной балкой доступен только выбор стороны; для принтеров с двумя балками можно выбрать конкретный угол."
 
 msgid "Nozzle Clearance X"
 msgstr "Отступ от сопла по X"
@@ -20667,8 +20673,8 @@ msgid "Infinite Y axis"
 msgstr "Бесконечная ось Y"
 
 # AI Translated
-msgid "Enable infinite Y axis for belt printers. When enabled, the Y axis build volume limit is effectively removed, allowing objects of any length to be printed along the belt direction."
-msgstr "Включает бесконечную ось Y для ленточных принтеров. Если включено, ограничение области печати по оси Y фактически снимается, что позволяет печатать модели любой длины в направлении движения ленты."
+msgid "Lets parts run past the end of the bed along the belt, so they can be longer than the bed. The edge where printing starts and the bed width are still checked."
+msgstr "Позволяет частям выходить за конец стола в направлении движения ленты, поэтому они могут быть длиннее стола. Край, с которого начинается печать, и ширина стола по-прежнему проверяются."
 
 # AI Translated
 msgid "Belt tilt axis"
@@ -24380,6 +24386,11 @@ msgid "Enable IFS"
 msgstr "Включить IFS"
 
 # AI Translated
+# Needs human review: Checkbox in the Flashforge send dialog that turns on the Creator 5 firmware's own flow calibration before the print; check the wording against the printer's own name for it.
+msgid "Flow calibration"
+msgstr "Калибровка потока"
+
+# AI Translated
 #, c-format, boost-format
 msgid "Detected %d IFS slot on printer."
 msgid_plural "Detected %d IFS slots on printer."
@@ -24968,14 +24979,8 @@ msgstr ""
 "Экспортируется набор пользовательских профилей материалов.\n"
 "Этими файлами можно поделиться с другими пользователями."
 
-msgid "Only display printers with changes to printer, filament, and process presets are displayed."
-msgstr "Будут отображаться только изменённые профили принтеров, материалов и настроек печати."
-
 msgid "Only display the filament names with changes to filament presets."
 msgstr "Будут отображаться только изменённые профили материалов."
-
-msgid "Only printer names with user printer presets will be displayed, and each preset you choose will be exported as a ZIP archive."
-msgstr "Будут отображаться только изменённые профили принтеров. Все они будут экспортированы в единый zip-файл."
 
 msgid ""
 "Only the filament names with user filament presets will be displayed,\n"
@@ -38382,3 +38387,17 @@ msgid ""
 msgstr ""
 "Предотвращение коробления материала\n"
 "Знаете ли вы, что при печати материалами, склонными к короблению, таких как ABS, повышение температуры подогреваемого стола может снизить эту вероятность?"
+
+# AI Translated
+#~ msgid "Enable infinite Y axis for belt printers. When enabled, the Y axis build volume limit is effectively removed, allowing objects of any length to be printed along the belt direction."
+#~ msgstr "Включает бесконечную ось Y для ленточных принтеров. Если включено, ограничение области печати по оси Y фактически снимается, что позволяет печатать модели любой длины в направлении движения ленты."
+
+# AI Translated
+#~ msgid "Disable spiral vase mode and set bottom shell layers above zero to edit bottom shell thickness."
+#~ msgstr "Отключите режим вазы и задайте для «Сплошных слоёв снизу» значение больше нуля, чтобы изменить толщину оболочки снизу."
+
+#~ msgid "Only display printers with changes to printer, filament, and process presets are displayed."
+#~ msgstr "Будут отображаться только изменённые профили принтеров, материалов и настроек печати."
+
+#~ msgid "Only printer names with user printer presets will be displayed, and each preset you choose will be exported as a ZIP archive."
+#~ msgstr "Будут отображаться только изменённые профили принтеров. Все они будут экспортированы в единый zip-файл."
