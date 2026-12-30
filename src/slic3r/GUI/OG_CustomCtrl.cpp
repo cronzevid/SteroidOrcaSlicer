@@ -177,7 +177,7 @@ wxPoint OG_CustomCtrl::get_pos(const Line& line, Field* field_in/* = nullptr*/)
             ctrl_line.height = size.y;
     };
 
-    auto add_buttons_width = [&h_pos] (int blinking_button_width) {
+    auto add_buttons_width = [&h_pos, this] (int blinking_button_width) {
 #ifndef DISABLE_BLINKING
 #  ifndef DISABLE_UNDO_SYS
         h_pos += 3 * blinking_button_width;
@@ -188,7 +188,7 @@ wxPoint OG_CustomCtrl::get_pos(const Line& line, Field* field_in/* = nullptr*/)
 #  ifndef DISABLE_UNDO_SYS
         h_pos += 2 * blinking_button_width;
 #  else
-        h_pos += 1 * blinking_button_width;
+        h_pos += (opt_group->show_undo_to_sys ? 2 : 1) * blinking_button_width;
 #  endif
 #endif
     };
@@ -1070,7 +1070,10 @@ wxPoint OG_CustomCtrl::CtrlLine::draw_act_bmps(wxDC& dc, wxPoint pos, const wxBi
     wxCoord h_pos = pos.x - ctrl->m_h_gap;  // Orca: adjust position to the left
     wxCoord v_pos = pos.y;
 
-#ifndef DISABLE_UNDO_SYS
+#ifdef DISABLE_UNDO_SYS
+    if (ctrl->opt_group->show_undo_to_sys)
+#endif
+    {
     //BBS: GUI refactor
     dc.DrawBitmap(bmp_undo_to_sys, h_pos, v_pos);
 
@@ -1078,7 +1081,7 @@ wxPoint OG_CustomCtrl::CtrlLine::draw_act_bmps(wxDC& dc, wxPoint pos, const wxBi
     rects_undo_to_sys_icon[rect_id] = wxRect(h_pos, v_pos, bmp_dim, bmp_dim);
 
     h_pos += bmp_dim + ctrl->m_h_gap;
-#endif
+    }
     dc.DrawBitmap(og_line.undo_to_sys ? bmp_undo_to_sys : bmp_undo, h_pos, v_pos);
 
     int bmp_dim2 = get_bitmap_size(bmp_undo).GetWidth();

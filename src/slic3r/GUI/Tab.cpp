@@ -7,6 +7,7 @@
 #include "libslic3r/BeltTransform.hpp"
 #include "libslic3r/FilamentMixer.hpp"
 #include "libslic3r/Utils.hpp"
+#include "libslic3r/AppConfig.hpp"
 #include "libslic3r/Model.hpp"
 #include "libslic3r/PublishSettings.hpp"
 #include "libslic3r/GCode/GCodeProcessor.hpp"
@@ -332,6 +333,11 @@ void Tab::create_preset_tab()
     //add_scaled_button(panel, &m_btn_compare_preset, "compare");
     add_scaled_button(m_top_panel, &m_btn_save_preset, "save");
     add_scaled_button(m_top_panel, &m_btn_delete_preset, "cross");
+    if (m_type == Preset::TYPE_PRINT) {
+        add_scaled_button(m_top_panel, &m_btn_default_profile, "score_star_outline");
+        m_btn_default_profile->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { toggle_default_profile(); });
+        add_scaled_bitmap(this, m_bmp_default_value, "score_star_outline");
+    }
     //if (m_type == Preset::Type::TYPE_PRINTER)
     //    add_scaled_button(panel, &m_btn_edit_ph_printer, "cog");
 
@@ -436,6 +442,8 @@ void Tab::create_preset_tab()
 
          m_btn_save_preset->Hide();
          m_btn_delete_preset->Hide(); // ORCA: fixes delete preset button visible while search box focused
+         if (m_btn_default_profile)
+             m_btn_default_profile->Hide();
          m_undo_btn->Hide();          // ORCA: fixes revert preset button visible while search box focused
          m_btn_search->Hide();
          m_search_item->Show();
@@ -479,6 +487,8 @@ void Tab::create_preset_tab()
 #endif
     m_top_sizer->Add(m_btn_save_preset  , 0, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP(SidebarProps::IconSpacing()));
     m_top_sizer->Add(m_btn_delete_preset, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP(SidebarProps::IconSpacing()));
+    if (m_btn_default_profile)
+        m_top_sizer->Add(m_btn_default_profile, 0, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP(SidebarProps::IconSpacing()));
     m_top_sizer->Add(m_btn_search       , 0, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP(SidebarProps::WideSpacing()));
     m_top_sizer->Add(m_search_item      , 1, wxALIGN_CENTER_VERTICAL | wxLEFT, FromDIP(SidebarProps::ContentMargin()));
 
@@ -985,6 +995,7 @@ void Tab::update_label_colours()
 
 void Tab::decorate()
 {
+    const Preset* default_preset = m_default_profile_keys.empty() ? nullptr : default_profile();
     for (const auto& opt : m_options_list)
     {
         Field*      field = nullptr;
@@ -1074,6 +1085,21 @@ void Tab::decorate()
                 line->set_label_colour(color);
             }
             continue;
+        }
+
+        if (m_btn_default_profile) {
+            // Orca: on the process tab the second icon fills the value from the default profile, shown
+            // where the default profile sets this option to another value.
+            const std::string   key     = opt.first.substr(0, opt.first.find('#'));
+            const ConfigOption* def_opt = default_preset != nullptr && m_default_profile_keys.count(key) ? default_preset->config.option(key) : nullptr;
+            const ConfigOption* cur_opt = m_config->option(key);
+            // A vector of another length belongs to a printer with other variants: copying it would break them.
+            is_nonsys_value = def_opt != nullptr && cur_opt != nullptr && *def_opt != *cur_opt &&
+                              (!def_opt->is_vector() || static_cast<const ConfigOptionVectorBase*>(def_opt)->size() ==
+                                                            static_cast<const ConfigOptionVectorBase*>(cur_opt)->size());
+            sys_icon = is_nonsys_value ? &m_bmp_default_value : &m_bmp_white_bullet;
+            sys_tt   = is_nonsys_value ? &m_tt_default_value : &m_tt_white_bullet;
+            field->m_back_to_sys_value = [this](const std::string& opt_id) { fill_from_default_profile(opt_id); };
         }
 
         field->m_is_nonsys_value = is_nonsys_value;
@@ -1603,6 +1629,91 @@ void Tab::on_roll_back_value(const bool to_sys /*= true*/)
     }
 
     m_page_view->GetParent()->Layout();
+}
+
+// Orca: the process tab reserves the second icon slot of its settings only while a default profile
+// is set, so without one it looks as before. Returns true when built controls have to be rebuilt.
+static bool show_default_value_slot(const std::vector<PageShp>& pages, bool show)
+{
+    bool rebuild = false;
+    for (const PageShp& page : pages)
+        for (const ConfigOptionsGroupShp& group : page->m_optgroups)
+            if (group->show_undo_to_sys != show) {
+                group->show_undo_to_sys = show;
+                rebuild |= group->is_activated();
+            }
+    return rebuild;
+}
+
+const Preset* Tab::default_profile()
+{
+    const std::string name   = wxGetApp().app_config->get("default_process_profile");
+    const Preset*     preset = name.empty() ? nullptr : m_presets->find_preset(name, false, true);
+    return preset != nullptr && preset->is_user() ? preset : nullptr;
+}
+
+// Recomputes the settings that have a default and the mark button's state.
+void Tab::update_default_profile()
+{
+    if (m_btn_default_profile == nullptr)
+        return;
+    const Preset* def = default_profile();
+    if (def == nullptr)
+        // The marked preset was deleted or renamed: the feature is off.
+        wxGetApp().app_config->set("default_process_profile", std::string());
+
+    const Preset& selected = m_presets->get_selected_preset();
+    const bool    marked   = def != nullptr && def->name == selected.name;
+    m_default_profile_keys.clear();
+    if (def != nullptr && !marked) {
+        if (const Preset* parent = m_presets->get_preset_parent(*def)) {
+            for (const std::string& opt : PresetCollection::dirty_options(def, parent, true))
+                m_default_profile_keys.insert(opt.substr(0, opt.find('#')));
+        } else {
+            for (const std::string& key : def->config.keys())
+                m_default_profile_keys.insert(key);
+        }
+        m_tt_default_value = format_wxstr(_L("Click to set this value from the default profile \"%1%\"."), def->name);
+    }
+
+    m_btn_default_profile->SetBitmap_(marked ? "score_star_light" : "score_star_outline");
+    m_btn_default_profile->SetToolTip(marked ? _L("This preset is the default profile. Click to stop using it as the default profile.") :
+                                               _L("Click to make this user preset the default profile, whose values each setting can be filled from."));
+    m_btn_default_profile->Enable(selected.is_user());
+}
+
+void Tab::toggle_default_profile()
+{
+    const Preset& selected = m_presets->get_selected_preset();
+    if (!selected.is_user())
+        return;
+    const Preset* def    = default_profile();
+    const bool    marked = def != nullptr && def->name == selected.name;
+    wxGetApp().app_config->set("default_process_profile", marked ? std::string() : selected.name);
+
+    if (show_default_value_slot(m_pages, !marked)) {
+        // The fields move to make room for the slot, or back.
+        clear_pages();
+        activate_selected_page([] {});
+    }
+    update_default_profile();
+    update_changed_ui();
+}
+
+// Fills one setting from the default profile through the path a hand edit takes. A vector option
+// (per-variant values) is copied as a whole.
+void Tab::fill_from_default_profile(const std::string& opt_id)
+{
+    const std::string   key = opt_id.substr(0, opt_id.find('#'));
+    const Preset*       def = default_profile();
+    const ConfigOption* opt = def != nullptr ? def->config.option(key) : nullptr;
+    if (opt == nullptr)
+        return;
+    try {
+        apply_preset_config_value(key, opt->serialize());
+    } catch (const std::exception& err) {
+        BOOST_LOG_TRIVIAL(error) << "Failed to set " << key << " from the default profile: " << err.what();
+    }
 }
 
 // Update the combo box label of the selected preset based on its "dirty" state,
@@ -3668,6 +3779,9 @@ void TabPrint::build()
     //     optgroup->append_single_option_line(option);
 
     //     build_preset_description_line(optgroup.get());
+
+    if (m_type == Preset::TYPE_PRINT)
+        show_default_value_slot(m_pages, !wxGetApp().app_config->get("default_process_profile").empty());
 }
 
 // Reload current config (aka presets->edited_preset->config) into the UI fields.
@@ -7683,6 +7797,11 @@ void Tab::update_btns_enabling()
         // A hidden button has no room in the sizer until the toolbar is laid out again.
         if (m_btn_delete_preset->Show(can_delete && !m_searching))
             m_top_panel->Layout();
+    }
+    if (m_btn_default_profile) {
+        if (m_btn_default_profile->Show(!m_searching))
+            m_top_panel->Layout();
+        update_default_profile();
     }
 
     //if (m_btn_edit_ph_printer)

@@ -155,6 +155,8 @@ public:
     const bool staticbox{true};
     bool split_multi_line{false};
     bool option_label_at_right{false};
+    // Orca: draw the second ("undo to system") icon slot; the process tab uses it for its default profile button.
+    bool show_undo_to_sys{false};
     // BBS: new layout
     wxWindow *     stb{ nullptr };
     const wxString  icon;

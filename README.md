@@ -67,6 +67,7 @@ This fork is based on OrcaSlicer 2.5.5 and contains several changes:
    - [PR 17212](https://github.com/OrcaSlicer/OrcaSlicer/pull/17212): extra wall overlap for Arachne overhangs
    - [PR 16809](https://github.com/OrcaSlicer/OrcaSlicer/pull/16809): Bone sparse infill pattern
    - [PR 15040](https://github.com/OrcaSlicer/OrcaSlicer/pull/15040): experimental conical support
+6. Default profile for process settings: mark one of your process profiles with the star button, then fill any setting of another profile from it with the star next to the setting
 
 H2D/X2D mixed nozzle size printing ([PR 14125](https://github.com/OrcaSlicer/OrcaSlicer/pull/14125)) is part of upstream OrcaSlicer since 2.5.
 

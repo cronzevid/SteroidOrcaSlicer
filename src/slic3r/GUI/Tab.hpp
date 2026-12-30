@@ -38,6 +38,7 @@
 #include <wx/imaglist.h>
 
 #include <map>
+#include <set>
 #include <vector>
 #include <memory>
 
@@ -213,6 +214,14 @@ protected:
 	ScalableButton*			m_undo_to_sys_btn;
 	//ScalableButton*			m_question_btn;
 	ScalableButton*			m_btn_search;
+	// Orca: process tab only. Marks the selected user preset as the default profile, whose values
+	// each setting's second icon fills in (see update_default_profile()).
+	ScalableButton*			m_btn_default_profile {nullptr};
+	ScalableBitmap			m_bmp_default_value;
+	wxString				m_tt_default_value;
+	// Keys in which the default profile differs from its system parent; empty when the feature is off
+	// or the edited preset is the default profile itself.
+	std::set<std::string>	m_default_profile_keys;
     StaticBox *				m_search_item;
     TextInput *				m_search_input;
     bool					m_searching {false};
@@ -405,6 +414,11 @@ public:
     void        check_extruder_options_status(int index, bool &sys_extruder, bool &modified_extruder, const std::vector<PageShp>& pages_to_check);
 
 	void		on_roll_back_value(const bool to_sys = false);
+	// Orca: the process tab's default profile, stored in the "app" section of AppConfig as "default_process_profile".
+	const Preset* default_profile();
+	void		update_default_profile();
+	void		toggle_default_profile();
+	void		fill_from_default_profile(const std::string& opt_id);
 
 	PageShp		add_options_page(const wxString& title, const std::string& icon, bool is_extruder_pages = false);
 	// The name a category is displayed under. A few printer pages are renamed for display (BBL
