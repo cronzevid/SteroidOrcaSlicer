@@ -1658,9 +1658,12 @@ void Tab::update_default_profile()
     if (m_btn_default_profile == nullptr)
         return;
     const Preset* def = default_profile();
-    if (def == nullptr)
-        // The marked preset was deleted or renamed: the feature is off.
-        wxGetApp().app_config->set("default_process_profile", std::string());
+    // The slot follows the profile, not the stored name: the marked preset may have been deleted or
+    // renamed, or its presets may load later. The fields move to make room for the slot, or back.
+    if (show_default_value_slot(m_pages, def != nullptr)) {
+        clear_pages();
+        activate_selected_page([] {});
+    }
 
     const Preset& selected = m_presets->get_selected_preset();
     const bool    marked   = def != nullptr && def->name == selected.name;
@@ -1690,12 +1693,6 @@ void Tab::toggle_default_profile()
     const Preset* def    = default_profile();
     const bool    marked = def != nullptr && def->name == selected.name;
     wxGetApp().app_config->set("default_process_profile", marked ? std::string() : selected.name);
-
-    if (show_default_value_slot(m_pages, !marked)) {
-        // The fields move to make room for the slot, or back.
-        clear_pages();
-        activate_selected_page([] {});
-    }
     update_default_profile();
     update_changed_ui();
 }
@@ -3782,7 +3779,7 @@ void TabPrint::build()
     //     build_preset_description_line(optgroup.get());
 
     if (m_type == Preset::TYPE_PRINT)
-        show_default_value_slot(m_pages, !wxGetApp().app_config->get("default_process_profile").empty());
+        show_default_value_slot(m_pages, default_profile() != nullptr);
 }
 
 // Reload current config (aka presets->edited_preset->config) into the UI fields.
