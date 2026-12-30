@@ -561,28 +561,24 @@ static ExtrusionEntityCollection traverse_extrusions(const PerimeterGenerator& p
             extrusion_paths_append(paths, *extrusion, role, is_external ? perimeter_generator.ext_perimeter_flow : perimeter_generator.perimeter_flow);
         }
 
-        auto check_and_stagger_path = [perimeter_generator](ExtrusionPath& cur_path) { 
-            bool was_staggered = false;
-            if (perimeter_generator.layer_id == 1 && perimeter_generator.number_of_layers >= 4) // i.e. layer after the first one
-            {
-                cur_path.extrusion_multiplier = 1.5;
-                was_staggered                 = true;
-            } else if (perimeter_generator.layer_id == perimeter_generator.number_of_layers - 2 &&
-                       perimeter_generator.number_of_layers >= 4) // i.e. last layer before the last one
-            {
-                cur_path.extrusion_multiplier = 0.5;
-                was_staggered                 = true;
+        // Staggered walls, per object layer index i of n layers (h = layer height): layer 0 and layer n-1 print
+        // normally; layer 1 is raised by h/2 with 1.5x flow (it fills h..2.5h); layers 2..n-3 are raised with
+        // normal flow; layer n-2 is not raised and gets 0.5x flow to close the half-layer gap up to (n-1)h.
+        auto check_and_stagger_path = [&perimeter_generator](ExtrusionPath& cur_path) {
+            // layer_id counts the raft layers, number_of_layers does not.
+            const int layer_idx  = perimeter_generator.layer_id - perimeter_generator.object_config->raft_layers.value;
+            const int num_layers = int(perimeter_generator.number_of_layers);
+            if (num_layers < 4 || layer_idx <= 0 || layer_idx >= num_layers - 1)
+                return false;
+            if (layer_idx == num_layers - 2)
+                cur_path.extrusion_multiplier = 0.5f;
+            else {
+                cur_path.z_offset             = 0.5f;
+                cur_path.extrusion_multiplier = layer_idx == 1 ? 1.5f : 1.f;
             }
-
-			if (perimeter_generator.layer_id != perimeter_generator.number_of_layers - 2 &&
-			perimeter_generator.number_of_layers >= 4) // i.e. last layer
-            {
-                cur_path.z_offset = 0.5;
-                was_staggered     = true;
-            }
-
-			return was_staggered;
-		};
+            cur_path.extrusion_multiplier *= float(perimeter_generator.config->staggered_perimeters_flow_ratio.value);
+            return true;
+        };
 
         // Append paths to collection.
         if (!paths.empty()) {

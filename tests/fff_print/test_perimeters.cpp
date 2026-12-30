@@ -1727,3 +1727,55 @@ TEST_CASE("Changing the brim updates the wall order of the first layer", "[Perim
     REQUIRE(before != fresh);
     CHECK(after == fresh);
 }
+
+// Staggered perimeters raise every other wall by half a layer, except on the first and the last layer of the object:
+// the first layer sits on the bed and the last one closes the top flat, so nothing is extruded between the first and
+// the second layer's Z or above the object's top.
+TEST_CASE("Staggered perimeters keep the first and the last layer flat", "[Perimeters]")
+{
+    // A 10mm cube at 0.2mm layers is 50 layers, the first one as high as the others.
+    const double layer_height = 0.2;
+    const double top_z        = 10.;
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({
+        { "layer_height",               layer_height },
+        { "initial_layer_print_height", layer_height },
+        { "wall_generator",             "arachne" },
+        { "wall_loops",                 3 },
+        { "staggered_perimeters",       1 },
+        { "z_offset",                   0 },
+    });
+
+    // Z of every move that lays down material, and the filament it uses.
+    auto extrusions = [&config](const std::string &gcode, std::vector<double> &zs) {
+        double     total_e = 0.;
+        GCodeReader reader;
+        reader.apply_config(config); // dist_E() needs the E mode the G-code was written in
+        reader.parse_buffer(gcode, [&](GCodeReader &self, const GCodeReader::GCodeLine &line) {
+            if (!line.extruding(self) || line.dist_XY(self) <= EPSILON)
+                return;
+            zs.push_back(self.z());
+            total_e += line.dist_E(self);
+        });
+        return total_e;
+    };
+
+    std::vector<double> zs;
+    const double        total_e = extrusions(slice({ cube(top_z) }, config), zs);
+    REQUIRE_FALSE(zs.empty());
+
+    // The raised walls of the second layer prove the walls were staggered at all.
+    CHECK(std::any_of(zs.begin(), zs.end(), [&](double z) { return std::abs(z - 2.5 * layer_height) < 0.01; }));
+    for (const double z : zs) {
+        CAPTURE(z);
+        const bool between_first_and_second = z > layer_height + 0.01 && z < 2. * layer_height - 0.01;
+        CHECK_FALSE(between_first_and_second);
+        CHECK(z <= top_z + 0.01);
+    }
+
+    SECTION("the staggered perimeters flow ratio adds material") {
+        config.set_deserialize_strict({ { "staggered_perimeters_flow_ratio", 1.1 } });
+        std::vector<double> more_zs;
+        CHECK(extrusions(slice({ cube(top_z) }, config), more_zs) > total_e);
+    }
+}

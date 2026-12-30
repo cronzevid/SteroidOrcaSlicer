@@ -8991,6 +8991,15 @@ void PrintConfigDef::init_fff_params()
     def->mode    = comAdvanced;
     def->set_default_value(new ConfigOptionBool(false));
 
+    def = this->add("staggered_perimeters_flow_ratio", coFloat);
+    def->label = L("Staggered perimeters flow ratio");
+    def->category = L("Strength");
+    def->tooltip = L("This factor affects the amount of material for the raised walls of staggered perimeters. A value slightly above 1 fills the voids between the staggered beads.");
+    def->min = 0;
+    def->max = 2;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(1));
+
     def = this->add("change_filament_gcode", coString);
     def->label = L("Change filament G-code");
     def->tooltip = L("This G-code is inserted when filament is changed, including T commands to trigger tool change.");
