@@ -17,7 +17,9 @@
 #include "libslic3r/libslic3r.h"
 #include <string>
 #include "slic3r/GUI/GLModel.hpp"
+#include "libslic3r/MultiPoint.hpp"
 #include "libslic3r/Point.hpp"
+#include "libslic3r/Polyline.hpp"
 #include <utility>
 #include "slic3r/GUI/Gizmos/GLGizmoBase.hpp"
 #include "libslic3r/Model.hpp"
@@ -108,6 +110,14 @@ const float         UndefFloat = -999.f;
 const std::string   UndefLabel = " ";
 
 using namespace Geometry;
+
+// The radius a connector takes up on the cut plane. For a screw it is that of its widest hole.
+static float connector_footprint(const CutConnector& connector)
+{
+    return is_screw_connector(connector.attribs.type) ?
+        float(screw_footprint_radius(connector.attribs.type, nearest_screw_size(2.f * connector.radius), 2. * double(connector.radius_tolerance))) :
+        connector.radius;
+}
 
 // Generates mesh for a line
 static GLModel::Geometry its_make_line(Vec3f beg_pos, Vec3f end_pos)
@@ -245,13 +255,13 @@ GLGizmoCut3D::GLGizmoCut3D(GLCanvas3D& parent, const std::string& icon_filename,
     , m_connector_style (int(CutConnectorStyle::Prism))
     , m_connector_shape_id (int(CutConnectorShape::Circle))
 {
-    m_modes = { _u8L("Planar"), _u8L("Dovetail")//, _u8L("Grid")
+    m_modes = { _u8L("Planar"), _u8L("Dovetail"), _u8L("Drawn line")//, _u8L("Grid")
 //              , _u8L("Radial"), _u8L("Modular")
     };
 
     m_connector_modes = { _u8L("Auto"), _u8L("Manual") };
 
-    m_connector_types = { _u8L("Plug"), _u8L("Dowel"), _u8L("Snap") };
+    m_connector_types = { _u8L("Plug"), _u8L("Dowel"), _u8L("Snap"), _u8L("Magnet"), _u8L("Screw and insert"), _u8L("Screw and nut") };
 
     m_connector_styles = { _u8L("Prism"), _u8L("Frustum")
 //              , _u8L("Claw")
@@ -317,6 +327,10 @@ std::string GLGizmoCut3D::get_tooltip() const
         if (CutMode(m_mode) == CutMode::cutTongueAndGroove)
             return _u8L("Click to flip the cut plane\n"
                         "Drag to move the cut plane");
+        if (CutMode(m_mode) == CutMode::cutDrawnLine)
+            return _u8L("Click to swap the upper and lower parts\n"
+                        "Drag to move the cut plane\n"
+                        "Hold Shift and click or drag to draw the cut line");
         return _u8L("Click to flip the cut plane\n"
                     "Drag to move the cut plane\n"
                     "Right-click a part to assign it to the other side");
@@ -334,6 +348,9 @@ bool GLGizmoCut3D::on_mouse(const wxMouseEvent &mouse_event)
 {
     Vec2i32 mouse_coord(mouse_event.GetX(), mouse_event.GetY());
     Vec2d mouse_pos = mouse_coord.cast<double>();
+
+    if (CutMode(m_mode) == CutMode::cutDrawnLine && process_drawn_line(mouse_event, mouse_pos))
+        return true;
 
     if (mouse_event.ShiftDown() && mouse_event.LeftDown())
         return gizmo_event(SLAGizmoEventType::LeftDown, mouse_pos, mouse_event.ShiftDown(), mouse_event.AltDown(), mouse_event.CmdDown());
@@ -579,11 +596,12 @@ void GLGizmoCut3D::set_center(const Vec3d& center, bool update_tbb /*=false*/)
 void GLGizmoCut3D::switch_to_mode(size_t new_mode)
 {
     m_mode = new_mode;
+    m_line_drawing = m_line_stroke = false;
     update_raycasters_for_picking();
 
     apply_color_clip_plane_colors();
     if (auto oc = m_c->object_clipper()) {
-        m_contour_width = CutMode(m_mode) == CutMode::cutTongueAndGroove ? 0.f : 0.4f;
+        m_contour_width = has_parts_preview() ? 0.f : 0.4f;
         oc->set_behavior(m_connectors_editing, m_connectors_editing, double(m_contour_width));
     }
 
@@ -774,7 +792,10 @@ void GLGizmoCut3D::render_move_center_input(int axis)
 
 bool GLGizmoCut3D::render_connect_type_radio_button(CutConnectorType type)
 {
-    ImGui::SameLine(type == CutConnectorType::Plug ? m_label_width : 0);
+    if (type == CutConnectorType::Magnet)
+        ImGui::SetCursorPosX(m_label_width); // start the second row
+    else
+        ImGui::SameLine(type == CutConnectorType::Plug ? m_label_width : 0);
     ImGui::PushItemWidth(m_control_width);
     if (ImGui::RadioButton(m_connector_types[size_t(type)].c_str(), m_connector_type == type)) {
         m_connector_type = type;
@@ -1424,11 +1445,15 @@ void GLGizmoCut3D::on_load(cereal::BinaryInputArchive& ar)
     float groove_angle;
     float groove_depth_tolerance;
     float groove_width_tolerance;
+    Points drawn_line;
 
     ar( m_keep_upper, m_keep_lower, m_rotate_lower, m_rotate_upper, m_hide_cut_plane, mode, m_connectors_editing,
         m_ar_plane_center, m_rotation_m,
-        groove_depth, groove_width, groove_flaps_angle, groove_angle, groove_depth_tolerance, groove_width_tolerance);
+        groove_depth, groove_width, groove_flaps_angle, groove_angle, groove_depth_tolerance, groove_width_tolerance,
+        drawn_line);
 
+    m_drawn_line.points = std::move(drawn_line);
+    m_line_drawing = m_line_stroke = false;
     m_start_dragging_m = m_rotation_m;
 
     m_transformed_bounding_box = transformed_bounding_box(m_ar_plane_center, m_rotation_m);
@@ -1454,6 +1479,8 @@ void GLGizmoCut3D::on_load(cereal::BinaryInputArchive& ar)
         }
         reset_cut_by_contours();
     }
+    else if (CutMode(m_mode) == CutMode::cutDrawnLine)
+        reset_cut_by_contours();
 
     m_parent.request_extra_frame();
 }
@@ -1462,7 +1489,8 @@ void GLGizmoCut3D::on_save(cereal::BinaryOutputArchive& ar) const
 { 
     ar( m_keep_upper, m_keep_lower, m_rotate_lower, m_rotate_upper, m_hide_cut_plane, m_mode, m_connectors_editing,
         m_ar_plane_center, m_start_dragging_m,
-        m_groove.depth, m_groove.width, m_groove.flaps_angle, m_groove.angle, m_groove.depth_tolerance, m_groove.width_tolerance);
+        m_groove.depth, m_groove.width, m_groove.flaps_angle, m_groove.angle, m_groove.depth_tolerance, m_groove.width_tolerance,
+        m_drawn_line.points);
 }
 
 std::string GLGizmoCut3D::on_get_name() const
@@ -1472,7 +1500,7 @@ std::string GLGizmoCut3D::on_get_name() const
 
 void GLGizmoCut3D::apply_color_clip_plane_colors()
 {
-    if (CutMode(m_mode) == CutMode::cutTongueAndGroove)
+    if (has_parts_preview())
         m_parent.set_color_clip_plane_colors({ CUT_PLANE_DEF_COLOR , CUT_PLANE_DEF_COLOR });
     else
         m_parent.set_color_clip_plane_colors({ UPPER_PART_COLOR , LOWER_PART_COLOR });
@@ -1611,7 +1639,7 @@ void GLGizmoCut3D::update_raycasters_for_picking_transform()
             float height = connector.height;
             // recalculate connector position to world position
             Vec3d pos = connector.pos + instance_offset;
-            if (connector.attribs.type == CutConnectorType::Dowel &&
+            if (is_two_sided_connector(connector.attribs.type) &&
                 connector.attribs.style == CutConnectorStyle::Prism) {
                 height = 0.05f;
                 if (!looking_forward)
@@ -1619,7 +1647,8 @@ void GLGizmoCut3D::update_raycasters_for_picking_transform()
             }
             pos[Z] += sla_shift;
 
-            const Transform3d scale_trafo = scale_transform(Vec3f(connector.radius, connector.radius, height).cast<double>());
+            const float       radius      = connector_footprint(connector);
+            const Transform3d scale_trafo = scale_transform(Vec3f(radius, radius, height).cast<double>());
             m_raycasters[i]->set_transform(translation_transform(pos) * m_rotation_m * scale_trafo);
         }
     }
@@ -1864,7 +1893,7 @@ void GLGizmoCut3D::on_dragging(const UpdateData& data)
         dragging_connector(data);
     check_and_update_connectors_state();
 
-    if (CutMode(m_mode) == CutMode::cutTongueAndGroove)
+    if (has_parts_preview())
         reset_cut_by_contours();
 }
 
@@ -1892,7 +1921,7 @@ void GLGizmoCut3D::on_stop_dragging()
         m_ar_plane_center = m_plane_center;
     }
 
-    if (CutMode(m_mode) == CutMode::cutTongueAndGroove)
+    if (has_parts_preview())
         reset_cut_by_contours();
     //check_and_update_connectors_state();
 }
@@ -1979,6 +2008,8 @@ void GLGizmoCut3D::update_bb()
             object_idx >= 0 && !wxGetApp().plater()->model().objects[object_idx]->cut_connectors.empty())
             m_mode = size_t(CutMode::cutPlanar);
 
+        m_drawn_line.clear();
+        m_line_drawing = m_line_stroke = false;
         invalidate_cut_plane();
         reset_cut_by_contours();
         apply_color_clip_plane_colors();
@@ -1992,7 +2023,7 @@ void GLGizmoCut3D::update_bb()
         else
             set_center_pos(m_bb_center);
 
-        m_contour_width = CutMode(m_mode) == CutMode::cutTongueAndGroove ? 0.f : 0.4f;
+        m_contour_width = has_parts_preview() ? 0.f : 0.4f;
 
         m_radius = box.radius();
         m_grabber_connection_len = 0.5 * m_radius;// std::min<double>(0.75 * m_radius, 35.0);
@@ -2181,7 +2212,7 @@ GLGizmoCut3D::PartSelection::PartSelection(const ModelObject* mo, const Transfor
     m_valid = true;
 }
 
-// In CutMode::cutTongueAndGroove we use PartSelection just for rendering
+// In the modes with a parts preview we use PartSelection just for rendering
 GLGizmoCut3D::PartSelection::PartSelection(const ModelObject* object, int instance_idx_in)
     : m_instance_idx (instance_idx_in)
 {
@@ -2363,6 +2394,11 @@ void GLGizmoCut3D::on_render()
         //m_c->selection_info()->set_use_shift(true);
     }
 
+    if (m_line_drawing && !m_line_stroke && !wxGetKeyState(WXK_SHIFT)) {
+        m_line_drawing = false;
+        reset_cut_by_contours();
+    }
+
     // check objects visibility
     toggle_model_objects_visibility();
 
@@ -2387,6 +2423,7 @@ void GLGizmoCut3D::on_render()
     }
 
     render_cut_line();
+    render_drawn_line();
 
     m_selection_rectangle.render(m_parent);
 }
@@ -2481,12 +2518,16 @@ void GLGizmoCut3D::render_connectors_input_window(CutConnectors &connectors, flo
     bool type_changed = render_connect_type_radio_button(CutConnectorType::Plug);
     type_changed     |= render_connect_type_radio_button(CutConnectorType::Dowel);
     type_changed     |= render_connect_type_radio_button(CutConnectorType::Snap);
+    type_changed     |= render_connect_type_radio_button(CutConnectorType::Magnet);
+    type_changed     |= render_connect_type_radio_button(CutConnectorType::ScrewInsert);
+    type_changed     |= render_connect_type_radio_button(CutConnectorType::ScrewNut);
+    const bool is_screw = is_screw_connector(m_connector_type);
     if (type_changed)
         apply_selected_connectors([this, &connectors] (size_t idx) { connectors[idx].attribs.type = CutConnectorType(m_connector_type); });
     ImGuiWrapper::pop_radio_style();
 
     m_imgui->disabled_begin(m_connector_type != CutConnectorType::Plug);
-        if (type_changed && m_connector_type == CutConnectorType::Dowel) {
+        if (type_changed && is_two_sided_connector(m_connector_type)) {
             m_connector_style = int(CutConnectorStyle::Prism);
             apply_selected_connectors([this, &connectors](size_t idx) { connectors[idx].attribs.style = CutConnectorStyle(m_connector_style); });
         }
@@ -2494,8 +2535,8 @@ void GLGizmoCut3D::render_connectors_input_window(CutConnectors &connectors, flo
             apply_selected_connectors([this, &connectors](size_t idx) { connectors[idx].attribs.style = CutConnectorStyle(m_connector_style); });
     m_imgui->disabled_end();
 
-    m_imgui->disabled_begin(m_connector_type == CutConnectorType::Snap);
-        if (type_changed && m_connector_type == CutConnectorType::Snap) {
+    m_imgui->disabled_begin(m_connector_type == CutConnectorType::Snap || is_screw);
+        if (type_changed && (m_connector_type == CutConnectorType::Snap || is_screw)) {
             m_connector_shape_id = int(CutConnectorShape::Circle);
             apply_selected_connectors([this, &connectors](size_t idx) { connectors[idx].attribs.shape = CutConnectorShape(m_connector_shape_id); });
         }
@@ -2503,8 +2544,15 @@ void GLGizmoCut3D::render_connectors_input_window(CutConnectors &connectors, flo
             apply_selected_connectors([this, &connectors](size_t idx) { connectors[idx].attribs.shape = CutConnectorShape(m_connector_shape_id); });
     m_imgui->disabled_end();
 
+    if (type_changed && is_screw) {
+        m_connector_size = nearest_screw_size(m_connector_size).diameter;
+        apply_selected_connectors([this, &connectors](size_t idx) { connectors[idx].radius = 0.5f * m_connector_size; });
+    }
+    if (is_screw)
+        render_screw_input(connectors);
+
     const float depth_min_value = m_connector_type == CutConnectorType::Snap ? m_connector_size : -0.1f;
-    if (render_slider_two_input(m_labels_map["Depth"], m_connector_depth_ratio, m_connector_depth_ratio_tolerance, depth_min_value))
+    if (!is_screw && render_slider_two_input(m_labels_map["Depth"], m_connector_depth_ratio, m_connector_depth_ratio_tolerance, depth_min_value))
         apply_selected_connectors([this, &connectors](size_t idx) {
             if (m_connector_depth_ratio > 0)
                 connectors[idx].height           = m_connector_depth_ratio;
@@ -2512,7 +2560,7 @@ void GLGizmoCut3D::render_connectors_input_window(CutConnectors &connectors, flo
                 connectors[idx].height_tolerance = m_connector_depth_ratio_tolerance;
         });
 
-    if (render_slider_two_input(m_labels_map["Size"], m_connector_size, m_connector_size_tolerance))
+    if (!is_screw && render_slider_two_input(m_labels_map["Size"], m_connector_size, m_connector_size_tolerance))
         apply_selected_connectors([this, &connectors](size_t idx) {
             if (m_connector_size > 0)
                 connectors[idx].radius           = 0.5f * m_connector_size;
@@ -2520,7 +2568,7 @@ void GLGizmoCut3D::render_connectors_input_window(CutConnectors &connectors, flo
                 connectors[idx].radius_tolerance = 0.5f * m_connector_size_tolerance;
         });
 
-    if (render_angle_input(m_labels_map["Rotation"], m_connector_angle, 0.f, 0.f, 180.f))
+    if (m_connector_type != CutConnectorType::ScrewInsert && render_angle_input(m_labels_map["Rotation"], m_connector_angle, 0.f, 0.f, 180.f))
         apply_selected_connectors([this, &connectors](size_t idx) {
             connectors[idx].z_angle = m_connector_angle;
         });
@@ -2601,6 +2649,14 @@ void GLGizmoCut3D::set_connectors_editing(bool connectors_editing)
 
 void GLGizmoCut3D::flip_cut_plane()
 {
+    if (CutMode(m_mode) == CutMode::cutDrawnLine) {
+        // Turning the plane over would mirror the line, so only swap its sides
+        Plater::TakeSnapshot snapshot(wxGetApp().plater(), _u8L("Swap cut parts"), UndoRedo::SnapshotType::GizmoAction);
+        m_drawn_line.reverse();
+        reset_cut_by_contours();
+        return;
+    }
+
     m_rotation_m = m_rotation_m * rotation_transform(PI * Vec3d::UnitX());
     m_transformed_bounding_box = transformed_bounding_box(m_plane_center, m_rotation_m);
 
@@ -2623,6 +2679,8 @@ void GLGizmoCut3D::reset_cut_by_contours()
             return;
         process_contours();
     }
+    else if (CutMode(m_mode) == CutMode::cutDrawnLine && !m_dragging && !m_line_drawing && m_drawn_line.size() > 1)
+        process_contours();
     else
         toggle_model_objects_visibility();
 }
@@ -2646,6 +2704,12 @@ void GLGizmoCut3D::process_contours()
             if (!new_objects.empty())
                 m_part_selection = PartSelection(new_objects.front(), instance_idx);
         }
+    }
+    else if (CutMode(m_mode) == CutMode::cutDrawnLine) {
+        Cut cut(model_objects[object_idx], instance_idx, get_cut_matrix(selection));
+        const ModelObjectPtrs& new_objects = cut.perform_with_line(m_drawn_line, m_drawn_line_gap);
+        if (!new_objects.empty())
+            m_part_selection = PartSelection(new_objects.front(), instance_idx);
     }
     else {
         reset_cut_by_contours();
@@ -2885,6 +2949,66 @@ void GLGizmoCut3D::render_groove_angle_input(const std::string& label, float& in
     }
 }
 
+void GLGizmoCut3D::render_screw_input(CutConnectors& connectors)
+{
+    if (render_slider_input(m_labels_map["Depth"], m_connector_depth_ratio, -0.1f, float(m_radius)))
+        apply_selected_connectors([this, &connectors](size_t idx) {
+            if (m_connector_depth_ratio > 0)
+                connectors[idx].height = m_connector_depth_ratio;
+        });
+
+    std::vector<std::string> names;
+    int                      size_idx = -1; // stays so if connectors of different sizes are selected
+    for (const ScrewSize& size : SCREW_SIZES) {
+        if (is_approx(size.diameter, m_connector_size))
+            size_idx = int(names.size());
+        names.emplace_back(size.name);
+    }
+    if (render_combo(m_labels_map["Size"], names, size_idx, m_label_width, m_editing_window_width)) {
+        m_connector_size = SCREW_SIZES[size_idx].diameter;
+        apply_selected_connectors([this, &connectors](size_t idx) { connectors[idx].radius = 0.5f * m_connector_size; });
+    }
+
+    double tolerance = std::max(0.f, m_connector_size_tolerance);
+    if (render_double_input(_u8L("Tolerance"), tolerance)) {
+        m_connector_size_tolerance = float(std::clamp(tolerance, 0., 1.));
+        apply_selected_connectors([this, &connectors](size_t idx) { connectors[idx].radius_tolerance = 0.5f * m_connector_size_tolerance; });
+    }
+
+    m_imgui->text(m_connector_type == CutConnectorType::ScrewNut ?
+                  _L("Depth is the distance from the cut to the screw head\nand from the cut to the nut.") :
+                  _L("Depth is the distance from the cut to the screw head."));
+}
+
+void GLGizmoCut3D::render_drawn_line_input()
+{
+    m_imgui->text(_L("Hold Shift and click on the cut plane to add points,\n"
+                     "or drag to draw freehand. The ends of the line\n"
+                     "are extended straight to the edge of the object."));
+
+    double gap = m_drawn_line_gap;
+    if (render_double_input(m_labels_map["Gap"], gap)) {
+        m_drawn_line_gap = std::clamp(gap, 0., 5.);
+        reset_cut_by_contours();
+    }
+
+    m_imgui->disabled_begin(m_drawn_line.empty());
+    const std::string remove_name = _u8L("Remove last point");
+    if (m_imgui->button(from_u8(remove_name))) {
+        Plater::TakeSnapshot snapshot(wxGetApp().plater(), remove_name, UndoRedo::SnapshotType::GizmoAction);
+        m_drawn_line.points.pop_back();
+        reset_cut_by_contours();
+    }
+    ImGui::SameLine();
+    const std::string clear_name = _u8L("Clear line");
+    if (m_imgui->button(from_u8(clear_name))) {
+        Plater::TakeSnapshot snapshot(wxGetApp().plater(), clear_name, UndoRedo::SnapshotType::GizmoAction);
+        m_drawn_line.clear();
+        reset_cut_by_contours();
+    }
+    m_imgui->disabled_end();
+}
+
 void GLGizmoCut3D::render_snap_specific_input(const std::string& label, const wxString& tooltip, float& in_val, const float& init_val, const float min_val, const float max_val)
 {
     // -------- [ ]
@@ -2941,7 +3065,7 @@ void GLGizmoCut3D::render_cut_plane_input_window(CutConnectors &connectors, floa
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6.0f, 4.0f * f_scale));
     
     CutMode mode = CutMode(m_mode);
-    if (mode == CutMode::cutPlanar || mode == CutMode::cutTongueAndGroove) {
+    if (mode == CutMode::cutPlanar || mode == CutMode::cutTongueAndGroove || mode == CutMode::cutDrawnLine) {
 
         m_imgui->disabled_begin(has_connectors);
         if (render_cut_mode_combo())
@@ -2995,6 +3119,10 @@ void GLGizmoCut3D::render_cut_plane_input_window(CutConnectors &connectors, floa
             m_imgui->text(oss.str() + "mm");        
             m_imgui->disabled_end();
         }
+        else if (mode == CutMode::cutDrawnLine) {
+            ImGui::Separator();
+            render_drawn_line_input();
+        }
 
         ImGui::Separator();
 
@@ -3012,7 +3140,10 @@ void GLGizmoCut3D::render_cut_plane_input_window(CutConnectors &connectors, floa
         const float marker_size = label_size.y;
         const float h_shift     = marker_size + label_size.x + m_imgui->scaled(2.f);
 
-        auto render_part_action_line = [this, h_shift, marker_size, &connectors](const wxString &label, const wxString &suffix, bool &keep_part,
+        // A drawn line leaves no flat face to put the part on
+        const bool has_flat_cut = mode != CutMode::cutDrawnLine;
+
+        auto render_part_action_line = [this, h_shift, marker_size, has_flat_cut, &connectors](const wxString &label, const wxString &suffix, bool &keep_part,
                                                                         bool &place_on_cut_part, bool &rotate_part) {
             bool keep = true;
 
@@ -3029,9 +3160,11 @@ void GLGizmoCut3D::render_cut_plane_input_window(CutConnectors &connectors, floa
             ImGui::SameLine();
 
             m_imgui->disabled_begin(!keep_part || m_keep_as_parts);
-            if (m_imgui->bbl_checkbox(_L("Place on cut") + suffix, place_on_cut_part))
-                rotate_part = false;
-            ImGui::SameLine();
+            if (has_flat_cut) {
+                if (m_imgui->bbl_checkbox(_L("Place on cut") + suffix, place_on_cut_part))
+                    rotate_part = false;
+                ImGui::SameLine();
+            }
             if (m_imgui->bbl_checkbox(_L("Flip") + suffix, rotate_part))
                 place_on_cut_part = false;
             m_imgui->disabled_end();
@@ -3041,9 +3174,10 @@ void GLGizmoCut3D::render_cut_plane_input_window(CutConnectors &connectors, floa
         render_part_action_line(_L("Upper part"), "##upper", m_keep_upper, m_place_on_cut_upper, m_rotate_upper);
         render_part_action_line(_L("Lower part"), "##lower", m_keep_lower, m_place_on_cut_lower, m_rotate_lower);
 
-        m_imgui->disabled_begin(has_connectors || m_part_selection.valid() || mode == CutMode::cutTongueAndGroove);
+        const bool has_part_assignments = mode == CutMode::cutPlanar && m_part_selection.valid();
+        m_imgui->disabled_begin(has_connectors || has_part_assignments || mode == CutMode::cutTongueAndGroove);
 
-            if (m_part_selection.valid())
+            if (has_part_assignments)
                 m_keep_as_parts = false;
 
             m_imgui->bbl_checkbox(_L("Cut to parts"), m_keep_as_parts);
@@ -3196,8 +3330,10 @@ void GLGizmoCut3D::render_input_window_warning() const
     const bool keep_after_cut_warning    = !m_keep_upper && !m_keep_lower;
     const bool invalid_contour_warning   = !has_valid_contour();
     const bool invalid_groove_warning    = !has_valid_groove();
+    const bool invalid_line_warning      = CutMode(m_mode) == CutMode::cutDrawnLine && m_drawn_line.size() > 1 &&
+                                           !m_dragging && !m_line_drawing && !m_part_selection.valid();
 
-    if (invalid_connector_warning || keep_after_cut_warning || invalid_contour_warning || invalid_groove_warning) {
+    if (invalid_connector_warning || keep_after_cut_warning || invalid_contour_warning || invalid_groove_warning || invalid_line_warning) {
         ImGui::Separator();
     }
 
@@ -3219,6 +3355,10 @@ void GLGizmoCut3D::render_input_window_warning() const
         m_imgui->warning_text(/*wxString(ImGui::WarningMarkerSmall)*/ _L("Warning") + ": " + _L("Cut plane is placed out of object"));
     else if (invalid_groove_warning)
         m_imgui->warning_text(/*wxString(ImGui::WarningMarkerSmall)*/ _L("Warning") + ": " + _L("Cut plane with groove is invalid"));
+    if (invalid_line_warning)
+        m_imgui->warning_text(_L("Warning") + ": " + _L("The object cannot be cut along this line.\n"
+                                                        "The line must cross the object and must not cross itself,\n"
+                                                        "and the object must have no mesh errors."));
 }
 
 void GLGizmoCut3D::on_render_input_window(float x, float y, float bottom_limit)
@@ -3275,7 +3415,7 @@ bool GLGizmoCut3D::is_outside_of_cut_contour(size_t idx, const CutConnectors& co
     vertices.reserve(sectorCount + 1);
 
     float fa = 2 * PI / sectorCount;
-    auto vec = Eigen::Vector2f(0, cur_connector.radius);
+    auto vec = Eigen::Vector2f(0, connector_footprint(cur_connector));
     for (float angle = 0; angle < 2.f * PI; angle += fa) {
         Vec2f p = Eigen::Rotation2Df(angle) * vec;
         vertices.emplace_back(Vec3f(p(0), p(1), 0.f));
@@ -3307,13 +3447,19 @@ bool GLGizmoCut3D::is_conflict_for_connector(size_t idx, const CutConnectors& co
         return true;
 
     const CutConnector& cur_connector = connectors[idx];    
+    const float         cur_radius    = connector_footprint(cur_connector);
 
     const Transform3d matrix = translation_transform(cur_pos) * m_rotation_m *
-                               scale_transform(Vec3f(cur_connector.radius, cur_connector.radius, cur_connector.height).cast<double>());
+                               scale_transform(Vec3f(cur_radius, cur_radius, cur_connector.height).cast<double>());
     const BoundingBoxf3 cur_tbb = m_shapes[cur_connector.attribs].model.get_bounding_box().transformed(matrix);
 
+    // check if both parts are thick enough for the screw
+    const bool is_screw_too_long = is_screw_connector(cur_connector.attribs.type) &&
+        (m_transformed_bounding_box.max.z() < double(cur_connector.height) ||
+         -m_transformed_bounding_box.min.z() < screw_depth_below(cur_connector.attribs.type, nearest_screw_size(2.f * cur_connector.radius), cur_connector.height));
+
     // check if connector's bounding box is inside the object's bounding box
-    if (!m_bounding_box.contains(cur_tbb)) {
+    if (is_screw_too_long || !m_bounding_box.contains(cur_tbb)) {
         m_info_stats.outside_bb++;
         return true;
     }
@@ -3324,7 +3470,7 @@ bool GLGizmoCut3D::is_conflict_for_connector(size_t idx, const CutConnectors& co
             continue;
         const CutConnector& connector = connectors[i];
 
-        if ((connector.pos - cur_connector.pos).norm() < double(connector.radius + cur_connector.radius)) {
+        if ((connector.pos - cur_connector.pos).norm() < double(connector_footprint(connector) + cur_radius)) {
             m_info_stats.is_overlap = true;
             return true;
         }
@@ -3416,18 +3562,18 @@ void GLGizmoCut3D::render_connectors()
         if (conflict_connector)
             render_color = CONNECTOR_ERR_COLOR;
         else // default connector color
-            render_color = connector.attribs.type == CutConnectorType::Dowel ? DOWEL_COLOR          : PLAG_COLOR;
+            render_color = is_two_sided_connector(connector.attribs.type) ? DOWEL_COLOR          : PLAG_COLOR;
 
         if (!m_connectors_editing)
             render_color = CONNECTOR_ERR_COLOR;
         else if (size_t(m_hover_id - m_connectors_group_id) == i)
             render_color = conflict_connector ? HOVERED_ERR_COLOR :
-                           connector.attribs.type == CutConnectorType::Dowel ? HOVERED_DOWEL_COLOR  : HOVERED_PLAG_COLOR;
+                           is_two_sided_connector(connector.attribs.type) ? HOVERED_DOWEL_COLOR  : HOVERED_PLAG_COLOR;
         else if (m_selected[i])
-            render_color = connector.attribs.type == CutConnectorType::Dowel ? SELECTED_DOWEL_COLOR : SELECTED_PLAG_COLOR;
+            render_color = is_two_sided_connector(connector.attribs.type) ? SELECTED_DOWEL_COLOR : SELECTED_PLAG_COLOR;
 
         const Camera& camera = wxGetApp().plater()->get_camera();
-        if (connector.attribs.type  == CutConnectorType::Dowel &&
+        if (is_two_sided_connector(connector.attribs.type) &&
             connector.attribs.style == CutConnectorStyle::Prism) {
             if (m_connectors_editing) {
                 height = 0.05f;
@@ -3445,9 +3591,10 @@ void GLGizmoCut3D::render_connectors()
         else if (!looking_forward)
             pos += 0.05 * m_clp_normal;
 
+        const float       radius            = connector_footprint(connector);
         const Transform3d view_model_matrix = camera.get_view_matrix() * translation_transform(pos) * m_rotation_m *
                                               rotation_transform(-connector.z_angle * Vec3d::UnitZ()) *
-                                              scale_transform(Vec3f(connector.radius, connector.radius, height).cast<double>());
+                                              scale_transform(Vec3f(radius, radius, height).cast<double>());
 
         render_model(m_shapes[connector.attribs].model, render_color, view_model_matrix);
     }
@@ -3460,6 +3607,10 @@ bool GLGizmoCut3D::can_perform_cut() const
 
     if (CutMode(m_mode) == CutMode::cutTongueAndGroove)
         return has_valid_groove();
+
+    // The preview is there only if the object can be cut along the line
+    if (CutMode(m_mode) == CutMode::cutDrawnLine)
+        return m_part_selection.valid();
 
     if (m_part_selection.valid())
         return ! m_part_selection.is_one_object();
@@ -3512,7 +3663,7 @@ bool GLGizmoCut3D::has_valid_contour() const
 
 void GLGizmoCut3D::apply_connectors_in_model(ModelObject* mo, int &dowels_count)
 {
-    if (CutMode(m_mode) == CutMode::cutTongueAndGroove)
+    if (has_parts_preview())
         return;
     if (m_connector_mode == CutConnectorMode::Manual) {
         clear_selection();
@@ -3520,10 +3671,13 @@ void GLGizmoCut3D::apply_connectors_in_model(ModelObject* mo, int &dowels_count)
         for (CutConnector&connector : mo->cut_connectors) {
             connector.rotation_m = m_rotation_m;
 
-            if (connector.attribs.type == CutConnectorType::Dowel) {
+            if (is_screw_connector(connector.attribs.type))
+                continue; // its mesh is built around the cut plane at the real size
+            if (is_two_sided_connector(connector.attribs.type)) {
                 if (connector.attribs.style == CutConnectorStyle::Prism)
                     connector.height *= 2;
-                dowels_count ++;
+                if (connector.attribs.type == CutConnectorType::Dowel)
+                    dowels_count ++;
             }
             else {
                 // calculate shift of the connector center regarding to the position on the cut plane
@@ -3635,7 +3789,8 @@ void GLGizmoCut3D::perform_cut(const Selection& selection)
         ScopeGuard part_selection_killer([this]() { m_part_selection = PartSelection(); });
 
         const bool cut_with_groove = CutMode(m_mode) == CutMode::cutTongueAndGroove;
-        const bool cut_by_contour = !cut_with_groove && m_part_selection.valid();
+        const bool cut_with_line = CutMode(m_mode) == CutMode::cutDrawnLine;
+        const bool cut_by_contour = !has_parts_preview() && m_part_selection.valid();
 
         ModelObject* cut_mo = cut_by_contour ? m_part_selection.model_object() : nullptr;
         if (cut_mo)
@@ -3654,8 +3809,8 @@ void GLGizmoCut3D::perform_cut(const Selection& selection)
         ModelObjectCutAttributes attributes = only_if(has_connectors ? true : m_keep_upper, ModelObjectCutAttribute::KeepUpper) |
                                               only_if(has_connectors ? true : m_keep_lower, ModelObjectCutAttribute::KeepLower) |
                                               only_if(has_connectors ? false : m_keep_as_parts, ModelObjectCutAttribute::KeepAsParts) |
-                                              only_if(m_place_on_cut_upper, ModelObjectCutAttribute::PlaceOnCutUpper) |
-                                              only_if(m_place_on_cut_lower, ModelObjectCutAttribute::PlaceOnCutLower) |
+                                              only_if(m_place_on_cut_upper && !cut_with_line, ModelObjectCutAttribute::PlaceOnCutUpper) |
+                                              only_if(m_place_on_cut_lower && !cut_with_line, ModelObjectCutAttribute::PlaceOnCutLower) |
                                               only_if(m_rotate_upper, ModelObjectCutAttribute::FlipUpper) |
                                               only_if(m_rotate_lower, ModelObjectCutAttribute::FlipLower) |
                                               only_if(dowels_count > 0, ModelObjectCutAttribute::CreateDowels) |
@@ -3668,7 +3823,13 @@ void GLGizmoCut3D::perform_cut(const Selection& selection)
         Cut cut(cut_mo, instance_idx, get_cut_matrix(selection), attributes);
         const ModelObjectPtrs& new_objects = cut_by_contour    ? cut.perform_by_contour(mo, m_part_selection.get_cut_parts(), dowels_count):
                                              cut_with_groove   ? cut.perform_with_groove(m_groove, m_rotation_m, m_groove_count, m_groove_gap, m_radius) :
+                                             cut_with_line     ? cut.perform_with_line(m_drawn_line, m_drawn_line_gap) :
                                                                  cut.perform_with_plane();
+
+        if (new_objects.empty()) {
+            show_error(plater, _L("The object cannot be cut along this line."));
+            return;
+        }
 
         // fix_non_manifold_edges
         {
@@ -3804,12 +3965,13 @@ void GLGizmoCut3D::reset_connectors()
 
 void GLGizmoCut3D::init_connector_shapes()
 {
-    for (const CutConnectorType& type : {CutConnectorType::Dowel, CutConnectorType::Plug, CutConnectorType::Snap})
+    for (const CutConnectorType& type : {CutConnectorType::Dowel, CutConnectorType::Plug, CutConnectorType::Snap,
+                                         CutConnectorType::Magnet, CutConnectorType::ScrewInsert, CutConnectorType::ScrewNut})
         for (const CutConnectorStyle& style : {CutConnectorStyle::Frustum, CutConnectorStyle::Prism}) {
-            if (type == CutConnectorType::Dowel && style == CutConnectorStyle::Frustum)
+            if (is_two_sided_connector(type) && style == CutConnectorStyle::Frustum)
                 continue;
             for (const CutConnectorShape& shape : {CutConnectorShape::Circle, CutConnectorShape::Hexagon, CutConnectorShape::Square, CutConnectorShape::Triangle}) {
-                if (type == CutConnectorType::Snap && shape != CutConnectorShape::Circle)
+                if ((type == CutConnectorType::Snap || is_screw_connector(type)) && shape != CutConnectorShape::Circle)
                     continue;
                 const CutConnectorAttributes attribs = { type, style, shape };
                 indexed_triangle_set its = get_connector_mesh(attribs);
@@ -3909,6 +4071,77 @@ bool GLGizmoCut3D::process_cut_line(SLAGizmoEventType action, const Vec2d& mouse
         return true;
     }
     return false;
+}
+
+void GLGizmoCut3D::add_drawn_line_point(const Vec2d& mouse_position, double min_distance)
+{
+    Vec3d pos;
+    Vec3d pos_world;
+    if (!unproject_on_cut_plane(mouse_position, pos, pos_world, false))
+        return;
+    const Vec3d local = (translation_transform(m_plane_center) * m_rotation_m).inverse() * pos_world;
+    const Point point = Point::new_scale(local.x(), local.y());
+    if (m_drawn_line.empty() || (point - m_drawn_line.points.back()).cast<double>().norm() > scale_(min_distance))
+        m_drawn_line.points.emplace_back(point);
+}
+
+// Shift + click adds a point, Shift + drag draws freehand. Returns true if the event was used.
+bool GLGizmoCut3D::process_drawn_line(const wxMouseEvent& mouse_event, const Vec2d& mouse_position)
+{
+    constexpr double min_distance = 0.2; // mm between the points of a freehand line
+
+    if (m_line_stroke) {
+        m_parent.set_as_dirty();
+        if (mouse_event.Dragging()) {
+            add_drawn_line_point(mouse_position, min_distance);
+            return true;
+        }
+        m_line_stroke = false;
+        // Remove the jitter, which would also turn the straight ends of the line
+        if (m_drawn_line.size() > 2)
+            m_drawn_line.points = MultiPoint::_douglas_peucker(m_drawn_line.points, scale_(0.05));
+        return mouse_event.LeftUp();
+    }
+
+    if (mouse_event.LeftDown() && mouse_event.ShiftDown() && (m_hover_id < 0 || m_hover_id == CutPlane)) {
+        Plater::TakeSnapshot snapshot(wxGetApp().plater(), _u8L("Draw cut line"), UndoRedo::SnapshotType::GizmoAction);
+        m_line_drawing = m_line_stroke = true;
+        reset_cut_by_contours();
+        add_drawn_line_point(mouse_position, min_distance);
+        m_parent.set_as_dirty();
+        return true;
+    }
+    return false;
+}
+
+void GLGizmoCut3D::render_drawn_line()
+{
+    if (CutMode(m_mode) != CutMode::cutDrawnLine || m_drawn_line.empty())
+        return;
+
+    glsafe(::glEnable(GL_DEPTH_TEST));
+    glsafe(::glClear(GL_DEPTH_BUFFER_BIT));
+
+    const Transform3d view_model_matrix = wxGetApp().plater()->get_camera().get_view_matrix() * translation_transform(m_plane_center) * m_rotation_m;
+    const Vec2d       last              = unscale(m_drawn_line.points.back());
+    render_model(m_sphere.model, GRABBER_COLOR,
+                 view_model_matrix * translation_transform(Vec3d(last.x(), last.y(), 0.)) * scale_transform(0.5 * get_half_size(get_grabber_mean_size(m_bounding_box))));
+
+    if (m_drawn_line.size() < 2)
+        return;
+
+    GLModel::Geometry init_data;
+    init_data.format = { GLModel::Geometry::EPrimitiveType::LineStrip, GLModel::Geometry::EVertexLayout::P3 };
+    init_data.reserve_vertices(m_drawn_line.size());
+    init_data.reserve_indices(m_drawn_line.size());
+    for (size_t i = 0; i < m_drawn_line.size(); ++i) {
+        const Vec2f point = unscale(m_drawn_line.points[i]).cast<float>();
+        init_data.add_vertex(Vec3f(point.x(), point.y(), 0.f));
+        init_data.add_index((unsigned int)i);
+    }
+    m_cut_line.reset();
+    m_cut_line.init_from(std::move(init_data));
+    render_line(m_cut_line, GRABBER_COLOR, view_model_matrix, 0.25f);
 }
 
 bool GLGizmoCut3D::add_connector(CutConnectors& connectors, const Vec2d& mouse_position)
@@ -4142,16 +4375,21 @@ void GLGizmoCut3D::apply_cut_connectors(ModelObject* mo, const std::string& conn
 
     size_t connector_id = mo->cut_id.connectors_cnt();
     for (const CutConnector& connector : mo->cut_connectors) {
-        TriangleMesh mesh = TriangleMesh(get_connector_mesh(connector.attribs));
+        const bool   is_screw = is_screw_connector(connector.attribs.type);
+        TriangleMesh mesh     = TriangleMesh(!is_screw ? get_connector_mesh(connector.attribs) :
+            its_make_screw_hole(connector.attribs.type, nearest_screw_size(2.f * connector.radius), connector.height, 2. * double(connector.radius_tolerance),
+                                m_transformed_bounding_box.max.z() + 1., m_transformed_bounding_box.min.z() - 1.));
         // Mesh will be centered when loading.
         ModelVolume* new_volume = mo->add_volume(std::move(mesh), ModelVolumeType::NEGATIVE_VOLUME);
+        // The size and the tolerance are already in the mesh of a screw. It is not symmetric about the cut plane, so put its center back.
+        const Transform3d shape_matrix = is_screw ? translation_transform(new_volume->get_offset()) :
+            scale_transform(Vec3f(connector.radius, connector.radius, connector.height).cast<double>());
 
         // Transform the new modifier to be aligned inside the instance
         new_volume->set_transformation(translation_transform(connector.pos) * connector.rotation_m *
-            rotation_transform(-connector.z_angle * Vec3d::UnitZ()) *
-            scale_transform(Vec3f(connector.radius, connector.radius, connector.height).cast<double>()));
+            rotation_transform(-connector.z_angle * Vec3d::UnitZ()) * shape_matrix);
 
-        new_volume->cut_info = { connector.attribs.type, connector.radius_tolerance, connector.height_tolerance };
+        new_volume->cut_info = { connector.attribs.type, is_screw ? 0.f : connector.radius_tolerance, is_screw ? 0.f : connector.height_tolerance };
         new_volume->name = connector_name + "-" + std::to_string(++connector_id);
     }
     mo->cut_id.increase_connectors_cnt(mo->cut_connectors.size());

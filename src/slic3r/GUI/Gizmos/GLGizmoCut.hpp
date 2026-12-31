@@ -22,6 +22,7 @@
 #include <wx/event.h>
 #include <functional>
 #include "libslic3r/Color.hpp"
+#include "libslic3r/Polyline.hpp"
 
 namespace Slic3r {
 
@@ -134,6 +135,12 @@ class GLGizmoCut3D : public GLGizmoBase
     Cut::Groove m_groove;
     bool m_groove_editing { false };
 
+    // Input params for cut by a drawn line
+    Polyline m_drawn_line;                // in the coordinates of the cut plane
+    double   m_drawn_line_gap { 0.1 };
+    bool     m_line_drawing { false };    // points are being added, the cut is updated when Shift is released
+    bool     m_line_stroke { false };     // the left button is down, the line follows the mouse
+
     bool m_is_slider_editing_done { false };
 
     // Multiple Dovetail cuts
@@ -226,6 +233,7 @@ class GLGizmoCut3D : public GLGizmoBase
     enum class CutMode {
         cutPlanar
         , cutTongueAndGroove
+        , cutDrawnLine
         //, cutGrig
         //,cutRadial
         //,cutModular
@@ -325,6 +333,8 @@ protected:
     void render_groove_angle_input(const std::string &label, float &in_val, const float &init_val, float min_val, float max_val);
     void render_groove_int_input(const std::string& label, int& in_val, const int& init_val, int min_val, int max_val);
     bool render_angle_input(const std::string& label, float& in_val, const float& init_val, float min_val, float max_val);
+    void render_screw_input(CutConnectors& connectors);
+    void render_drawn_line_input();
     void render_snap_specific_input(const std::string& label, const wxString& tooltip, float& in_val, const float& init_val, const float min_val, const float max_val);
     void render_cut_plane_input_window(CutConnectors &connectors, float x, float y, float bottom_limit);
     void init_input_window_data(CutConnectors &connectors);
@@ -396,6 +406,11 @@ private:
     void update_connector_shape();
     void validate_connector_settings();
     bool process_cut_line(SLAGizmoEventType action, const Vec2d& mouse_position);
+    bool process_drawn_line(const wxMouseEvent& mouse_event, const Vec2d& mouse_position);
+    void add_drawn_line_point(const Vec2d& mouse_position, double min_distance);
+    void render_drawn_line();
+    // Modes where the cut parts are always computed and shown, and connectors are not available
+    bool has_parts_preview() const { return CutMode(m_mode) != CutMode::cutPlanar; }
     void check_and_update_connectors_state();
 
     void toggle_model_objects_visibility();

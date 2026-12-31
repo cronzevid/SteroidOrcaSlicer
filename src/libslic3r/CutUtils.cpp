@@ -8,8 +8,17 @@
 #include "TriangleMeshSlicer.hpp"
 #include "TriangleSelector.hpp"
 #include "ObjectID.hpp"
+#include "ClipperUtils.hpp"
+#include "Emboss.hpp"
+#include "ExPolygon.hpp"
+#include "IntersectionPoints.hpp"
+#include "MeshBoolean.hpp"
+#include "Polygon.hpp"
+#include "Polyline.hpp"
 
 #include <algorithm>
+#include <exception>
+#include <memory>
 #include <boost/log/trivial.hpp>
 #include <cassert>
 #include <string>
@@ -24,6 +33,71 @@
 namespace Slic3r {
 
 using namespace Geometry;
+
+const ScrewSize& nearest_screw_size(float diameter)
+{
+    return *std::min_element(SCREW_SIZES.begin(), SCREW_SIZES.end(), [diameter](const ScrewSize& a, const ScrewSize& b) {
+        return std::abs(a.diameter - diameter) < std::abs(b.diameter - diameter);
+    });
+}
+
+double screw_footprint_radius(CutConnectorType type, const ScrewSize& size, double tolerance)
+{
+    const double below = type == CutConnectorType::ScrewNut ? double(size.nut) / std::cos(PI / 6.) : double(size.insert);
+    return 0.5 * (std::max(double(size.head), below) + tolerance);
+}
+
+// Room below the insert for the melted plastic and the end of the screw.
+static constexpr double INSERT_HOLE_EXTRA_DEPTH = 1.;
+
+double screw_depth_below(CutConnectorType type, const ScrewSize& size, double depth)
+{
+    return type == CutConnectorType::ScrewNut ? depth : double(size.insert_length) + INSERT_HOLE_EXTRA_DEPTH;
+}
+
+indexed_triangle_set its_make_screw_hole(CutConnectorType type, const ScrewSize& size, double depth, double tolerance, double top, double bottom)
+{
+    assert(is_screw_connector(type));
+
+    struct Ring { double z; double radius; bool hexagon; }; // the radius of a hexagon is that of its inscribed circle
+    auto radius = [tolerance](float diameter) { return 0.5 * (double(diameter) + tolerance); };
+
+    std::vector<Ring> rings;
+    if (type == CutConnectorType::ScrewNut)
+        rings = { { std::min(bottom, -depth - 1.), radius(size.nut), true }, { -depth, radius(size.nut), true }, { -depth, radius(size.clearance), false } };
+    else {
+        // The insert hole ends above the overlap, so that the cut through the hole does not meet the step.
+        const double step = 2. * CONNECTOR_HOLE_OVERLAP;
+        rings = { { -screw_depth_below(type, size, depth), radius(size.insert), false }, { step, radius(size.insert), false }, { step, radius(size.clearance), false } };
+    }
+    rings.push_back({ depth, radius(size.clearance), false });
+    rings.push_back({ depth, radius(size.head), false });
+    rings.push_back({ std::max(top, depth + 1.), radius(size.head), false });
+
+    constexpr int        sectors = 72; // a multiple of 6 puts a point on every corner of the hexagon
+    indexed_triangle_set its;
+    for (const Ring& ring : rings)
+        for (int i = 0; i < sectors; ++i) {
+            const double angle = 2. * PI * i / sectors;
+            const double r     = ring.hexagon ? ring.radius / std::cos(std::fmod(angle, PI / 3.) - PI / 6.) : ring.radius;
+            its.vertices.emplace_back(Vec3d(r * std::cos(angle), r * std::sin(angle), ring.z).cast<float>());
+        }
+    const int bottom_center = int(its.vertices.size());
+    its.vertices.emplace_back(0.f, 0.f, float(rings.front().z));
+    its.vertices.emplace_back(0.f, 0.f, float(rings.back().z));
+
+    const int last_ring = int(rings.size() - 1) * sectors;
+    for (int i = 0; i < sectors; ++i) {
+        const int next = (i + 1) % sectors;
+        its.indices.emplace_back(bottom_center, next, i);
+        its.indices.emplace_back(bottom_center + 1, last_ring + i, last_ring + next);
+        for (int ring = 0; ring < last_ring; ring += sectors) {
+            its.indices.emplace_back(ring + i, ring + next, ring + sectors + next);
+            its.indices.emplace_back(ring + i, ring + sectors + next, ring + sectors + i);
+        }
+    }
+    return its;
+}
 
 static void apply_tolerance(ModelVolume* vol)
 {
@@ -43,7 +117,7 @@ static void apply_tolerance(ModelVolume* vol)
     // make a "hole" deeper
     sf[Z] += double(cut_info.height_tolerance);
 
-    // A dowel is centered on the cut plane and stays there, so each of its holes gets half the extra depth.
+    // A dowel or a magnet is centered on the cut plane and stays there, so each of its holes gets half the extra depth.
     // A plug or snap sits on one side of the plane: its hole grows by the tolerance away from the cut face
     // and by the overlap through it, so its center moves by half the difference.
     if (cut_info.connector_type == CutConnectorType::Plug ||
@@ -108,7 +182,7 @@ static void process_connector_cut(  ModelVolume* volume, const Transform3d& inst
 
     // ! Don't apply instance transformation for the conntectors.
     // This transformation is already there
-    if (volume->cut_info.connector_type != CutConnectorType::Dowel) {
+    if (!is_two_sided_connector(volume->cut_info.connector_type)) {
         if (attributes.has(ModelObjectCutAttribute::KeepUpper)) {
             ModelVolume* vol = nullptr;
             if (volume->cut_info.connector_type == CutConnectorType::Snap) {
@@ -135,7 +209,8 @@ static void process_connector_cut(  ModelVolume* volume, const Transform3d& inst
         }
     }
     else {
-        if (attributes.has(ModelObjectCutAttribute::CreateDowels)) {
+        // Magnets and screws are not printed
+        if (attributes.has(ModelObjectCutAttribute::CreateDowels) && volume->cut_info.connector_type == CutConnectorType::Dowel) {
             ModelObject* dowel{ nullptr };
             // Clone the object to duplicate instances, materials etc.
             volume->get_object()->clone_for_cut(&dowel);
@@ -151,7 +226,7 @@ static void process_connector_cut(  ModelVolume* volume, const Transform3d& inst
             dowels.push_back(dowel);
         }
 
-        // Cut the dowel
+        // Cut the connector
         apply_tolerance(volume);
 
         // Cut each hole just past the plane, so it breaks through its cut face without getting shorter.
@@ -751,6 +826,160 @@ const ModelObjectPtrs& Cut::perform_with_groove(const Groove&       groove,
 
         // Now merge all model parts together:
         merge_solid_parts_inside_object(cut_object_ptrs);
+    }
+
+    finalize(cut_object_ptrs, saved_paintings);
+
+    return m_model.objects;
+}
+
+// The part of the cut plane on the left of the line, up to a circle of the given radius around the origin.
+// The ends of the line run on straight to the circle, so the line always divides it in two.
+// Empty if the line has no length or crosses itself.
+static ExPolygons region_left_of_line(const Polyline& line, const double radius)
+{
+    Points points = line.points;
+    points.erase(std::unique(points.begin(), points.end()), points.end());
+    if (points.size() < 2)
+        return {};
+
+    auto run_out = [radius](const Point& from, const Point& to) {
+        const Vec2d  pos   = to.cast<double>();
+        const Vec2d  dir   = (to - from).cast<double>().normalized();
+        const double along = pos.dot(dir);
+        return Point(Vec2d(pos + (std::sqrt(along * along - pos.squaredNorm() + radius * radius) - along) * dir));
+    };
+    const Point beg = run_out(points[1], points[0]);
+    const Point end = run_out(points[points.size() - 2], points.back());
+
+    Polygon contour;
+    contour.points.emplace_back(beg);
+    contour.points.insert(contour.points.end(), points.begin(), points.end());
+    contour.points.emplace_back(end);
+
+    // Close the contour counterclockwise along the circle
+    const double end_angle = std::atan2(double(end.y()), double(end.x()));
+    double       sweep     = std::atan2(double(beg.y()), double(beg.x())) - end_angle;
+    if (sweep <= 0.)
+        sweep += 2. * PI;
+    constexpr double step = PI / 18.;
+    for (double angle = step; angle < sweep; angle += step)
+        contour.points.emplace_back(radius * std::cos(end_angle + angle), radius * std::sin(end_angle + angle));
+
+    if (!get_intersections(contour).empty())
+        return {};
+    return union_ex(Polygons{ contour });
+}
+
+const ModelObjectPtrs& Cut::perform_with_line(const Polyline& line, double gap)
+{
+    ModelObject*       mo              = m_model.objects.front();
+    const bool         as_parts        = m_attributes.has(ModelObjectCutAttribute::KeepAsParts);
+    const Transform3d  instance_matrix = mo->instances[m_instance]->get_transformation().get_matrix_no_offset();
+    const Transform3d  to_cut_plane    = m_cut_matrix.inverse() * instance_matrix;
+
+    // Both objects are always filled, to see that the line really divides the object
+    ModelObject* upper{ nullptr };
+    mo->clone_for_cut(&upper);
+    ModelObject* lower{ nullptr };
+    mo->clone_for_cut(&lower);
+
+    auto fail = [this, upper, lower]() -> const ModelObjectPtrs& {
+        m_model.objects.push_back(upper);
+        m_model.objects.push_back(lower);
+        m_model.clear_objects();
+        return m_model.objects;
+    };
+
+    BoundingBoxf3 bb;
+    for (const ModelVolume* volume : mo->volumes)
+        if (volume->is_model_part() && !volume->mesh().empty())
+            bb.merge(volume->mesh().transformed_bounding_box(to_cut_plane * volume->get_matrix()));
+    if (!bb.defined)
+        return fail();
+
+    double radius = Vec2d(std::max(-bb.min.x(), bb.max.x()), std::max(-bb.min.y(), bb.max.y())).norm();
+    for (const Point& point : line.points)
+        radius = std::max(radius, unscale(point).norm());
+    const ExPolygons region = region_left_of_line(line, scale_(2. * radius + 10.));
+    if (region.empty())
+        return fail();
+
+    // The tool goes through the whole object along the normal of the cut plane
+    auto make_tool = [&bb](const ExPolygons& shape) {
+        constexpr double           margin = 1.;
+        const Emboss::ProjectScale projection(std::make_unique<Emboss::ProjectZ>(scale_(bb.size().z() + 2. * margin)), SCALING_FACTOR);
+        indexed_triangle_set       its = Emboss::polygons2model(shape, projection);
+        for (stl_vertex& vertex : its.vertices)
+            vertex.z() += float(bb.min.z() - margin);
+        return its;
+    };
+    const indexed_triangle_set upper_tool = make_tool(region);
+    const indexed_triangle_set lower_tool = gap > 0. ? make_tool(offset_ex(region, float(scale_(gap)))) : upper_tool;
+
+    std::vector<std::optional<TriangleSelector::SavedPainting>> saved_paintings;
+    BoundingBoxf3 upper_bb, lower_bb;
+    for (ModelVolume* volume : mo->volumes) {
+        if (!volume->is_model_part() || volume->mesh().empty())
+            continue;
+
+        if (m_attributes.has(ModelObjectCutAttribute::KeepPaint)) {
+            saved_paintings.emplace_back(volume->save_painting());
+            if (saved_paintings.back())
+                saved_paintings.back()->mesh.transform(instance_matrix * volume->get_matrix(), true);
+        }
+
+        TriangleMesh mesh(volume->mesh());
+        mesh.transform(to_cut_plane * volume->get_matrix(), true);
+        indexed_triangle_set upper_its = mesh.its, lower_its = mesh.its;
+        try {
+            // An open mesh does not make the boolean operations fail, but gives a wrong result
+            if (!MeshBoolean::cgal::does_bound_a_volume(*MeshBoolean::cgal::triangle_mesh_to_cgal(mesh.its)))
+                return fail();
+            MeshBoolean::cgal::intersect(upper_its, upper_tool);
+            MeshBoolean::cgal::minus(lower_its, lower_tool);
+        } catch (const std::exception& ex) {
+            BOOST_LOG_TRIVIAL(error) << "Cut by line failed: " << ex.what();
+            return fail();
+        }
+
+        auto add_part = [this, volume, as_parts](indexed_triangle_set&& its, ModelObject* object, bool is_upper, BoundingBoxf3& part_bb) {
+            if (its.indices.empty())
+                return;
+            TriangleMesh part(std::move(its));
+            add_cut_volume(part, object, volume, m_cut_matrix, !as_parts ? "" : is_upper ? "_A" : "_B");
+            object->volumes.back()->cut_info.is_from_upper = is_upper || !as_parts;
+            part_bb.merge(part.bounding_box());
+        };
+        add_part(std::move(upper_its), upper, true, upper_bb);
+        add_part(std::move(lower_its), as_parts ? upper : lower, false, lower_bb);
+    }
+    if (!upper_bb.defined || !lower_bb.defined)
+        return fail();
+
+    // Modifiers are not cut, they go to every part they touch
+    for (ModelVolume* volume : mo->volumes) {
+        if (volume->is_model_part())
+            continue;
+        volume->reset_extra_facets();
+        volume->set_transformation(Transformation(instance_matrix * volume->get_matrix()));
+        const BoundingBoxf3 volume_bb = volume->mesh().transformed_bounding_box(volume->get_matrix());
+        if (as_parts || upper_bb.intersects(volume_bb))
+            upper->add_volume(*volume);
+        if (!as_parts && lower_bb.intersects(volume_bb))
+            lower->add_volume(*volume);
+    }
+
+    ModelObjectPtrs cut_object_ptrs;
+    if (as_parts) {
+        reset_instance_transformation(upper, m_instance, m_cut_matrix);
+        cut_object_ptrs.push_back(upper);
+        m_model.objects.push_back(lower); // will be deleted in finalize()
+    }
+    else {
+        upper->name += "_A";
+        lower->name += "_B";
+        post_process(upper, lower, cut_object_ptrs);
     }
 
     finalize(cut_object_ptrs, saved_paintings);

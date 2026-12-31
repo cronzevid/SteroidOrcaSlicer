@@ -1075,6 +1075,80 @@ msgstr "секущая плоскость находится за предела
 msgid "Cut plane with groove is invalid"
 msgstr "текущее положение секущей плоскости с пазом недопустимо"
 
+# AI Translated
+msgid "Drawn line"
+msgstr "По линии"
+
+# AI Translated
+msgid "Magnet"
+msgstr "Магнит"
+
+# AI Translated
+msgid "Screw and insert"
+msgstr "Винт и термовставка"
+
+# AI Translated
+msgid "Screw and nut"
+msgstr "Винт и гайка"
+
+# AI Translated
+msgid ""
+"Click to swap the upper and lower parts\n"
+"Drag to move the cut plane\n"
+"Hold Shift and click or drag to draw the cut line"
+msgstr ""
+"ЛКМ – поменять местами верхнюю и нижнюю части.\n"
+"Перетаскивание – сдвиг секущей плоскости.\n"
+"Shift + ЛКМ или перетаскивание – рисование линии разреза."
+
+# AI Translated
+msgid "Swap cut parts"
+msgstr "Смена частей местами"
+
+# AI Translated
+msgid "Depth is the distance from the cut to the screw head."
+msgstr "Глубина – расстояние от разреза до головки винта."
+
+# AI Translated
+msgid ""
+"Depth is the distance from the cut to the screw head\n"
+"and from the cut to the nut."
+msgstr ""
+"Глубина – расстояние от разреза до головки винта\n"
+"и от разреза до гайки."
+
+# AI Translated
+msgid ""
+"Hold Shift and click on the cut plane to add points,\n"
+"or drag to draw freehand. The ends of the line\n"
+"are extended straight to the edge of the object."
+msgstr ""
+"Удерживая Shift, щёлкайте по секущей плоскости, чтобы\n"
+"добавить точки, или ведите мышью, чтобы рисовать от руки.\n"
+"Концы линии продлеваются по прямой до края модели."
+
+# AI Translated
+msgid "Remove last point"
+msgstr "Удалить последнюю точку"
+
+# AI Translated
+msgid "Clear line"
+msgstr "Очистить линию"
+
+# AI Translated
+msgid "The object cannot be cut along this line."
+msgstr "Модель нельзя разрезать по этой линии."
+
+# AI Translated
+msgid ""
+"The object cannot be cut along this line.\n"
+"The line must cross the object and must not cross itself,\n"
+"and the object must have no mesh errors."
+msgstr ""
+"Модель нельзя разрезать по этой линии.\n"
+"Линия должна пересекать модель и не пересекать саму себя,\n"
+"а в сетке модели не должно быть ошибок."
+
 msgid "Connector"
 msgstr "Соединение"
 

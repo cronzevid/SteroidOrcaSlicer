@@ -1037,6 +1037,56 @@ msgstr ""
 msgid "Cut plane with groove is invalid"
 msgstr ""
 
+msgid "Drawn line"
+msgstr ""
+
+msgid "Magnet"
+msgstr ""
+
+msgid "Screw and insert"
+msgstr ""
+
+msgid "Screw and nut"
+msgstr ""
+
+msgid ""
+"Click to swap the upper and lower parts\n"
+"Drag to move the cut plane\n"
+"Hold Shift and click or drag to draw the cut line"
+msgstr ""
+
+msgid "Swap cut parts"
+msgstr ""
+
+msgid "Depth is the distance from the cut to the screw head."
+msgstr ""
+
+msgid ""
+"Depth is the distance from the cut to the screw head\n"
+"and from the cut to the nut."
+msgstr ""
+
+msgid ""
+"Hold Shift and click on the cut plane to add points,\n"
+"or drag to draw freehand. The ends of the line\n"
+"are extended straight to the edge of the object."
+msgstr ""
+
+msgid "Remove last point"
+msgstr ""
+
+msgid "Clear line"
+msgstr ""
+
+msgid "The object cannot be cut along this line."
+msgstr ""
+
+msgid ""
+"The object cannot be cut along this line.\n"
+"The line must cross the object and must not cross itself,\n"
+"and the object must have no mesh errors."
+msgstr ""
+
 msgid "Connector"
 msgstr ""
 

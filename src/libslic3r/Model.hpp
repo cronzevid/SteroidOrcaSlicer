@@ -260,11 +260,26 @@ enum class CutMode : int {
 };
 
 enum class CutConnectorType : int {
+    // The values are stored in 3mf files.
     Plug
     , Dowel
     , Snap
+    , Magnet
+    , ScrewInsert
+    , ScrewNut
     , Undef
 };
+
+inline bool is_screw_connector(CutConnectorType type)
+{
+    return type == CutConnectorType::ScrewInsert || type == CutConnectorType::ScrewNut;
+}
+
+// These make a hole in both parts, while a plug or a snap is a solid piece of the lower part.
+inline bool is_two_sided_connector(CutConnectorType type)
+{
+    return type == CutConnectorType::Dowel || type == CutConnectorType::Magnet || is_screw_connector(type);
+}
 
 enum class CutConnectorStyle : int {
     Prism
