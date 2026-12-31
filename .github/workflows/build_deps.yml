@@ -13,6 +13,10 @@ on:
       os:
         required: true
         type: string
+      arch:
+        description: Empty for the Linux x86_64 build
+        required: false
+        type: string
       build-deps-only:
         required: false
         type: boolean
@@ -41,13 +45,22 @@ jobs:
           useCloudCache: true
 
       - name: Apt-Install Dependencies
+        if: runner.os == 'Linux'
         uses: ./.github/actions/apt-install-deps
 
       - name: Build on Ubuntu
+        if: runner.os == 'Linux'
         working-directory: ${{ github.workspace }}
         run: |
           mkdir -p ${{ github.workspace }}/deps/build/destdir
           ./build_linux.sh -drlL
+
+      - name: Build on macOS
+        if: runner.os == 'macOS'
+        working-directory: ${{ github.workspace }}
+        run: |
+          brew install automake texinfo libtool pkgconf yasm nasm
+          ./build_release_macos.sh -dx -j 3 -a ${{ inputs.arch }} -t 10.15
 
   build_orca:
     name: Build OrcaSlicer
@@ -58,3 +71,4 @@ jobs:
       cache-key: ${{ inputs.cache-key }}
       cache-path: ${{ inputs.cache-path }}
       os: ${{ inputs.os }}
+      arch: ${{ inputs.arch }}

@@ -52,7 +52,7 @@ This fork is based on OrcaSlicer 2.5.5 and contains several changes:
 1. Merged [PR 8181](https://github.com/OrcaSlicer/OrcaSlicer/pull/8181) that adds brick layer support (staggered wall); on top of it the first and the last layer are printed flat and the raised walls have their own flow ratio
 2. Merged [repo](https://github.com/Wasupmacuz/arc-overhang-prusaslicer-integration/) that adds arc (wave) overhangs support
 3. Dropped BambuLab network plugin in favor of [OBN](https://github.com/ClusterM/open-bamboo-networking) (bundled, plug-in series 02.08.04)
-4. Removed all builds but ubuntu 24.04 (sorry guys)
+4. Removed all builds but ubuntu 24.04 (AppImage) and macOS on Apple Silicon (DMG, not notarized: see [Mac](#mac) for the first launch) (sorry guys)
 5. Merged open upstream PRs (adapted to this fork):
    - [PR 16081](https://github.com/OrcaSlicer/OrcaSlicer/pull/16081): percentage line width validated against the nozzle it uses (mixed nozzles)
    - [PR 16084](https://github.com/OrcaSlicer/OrcaSlicer/pull/16084): layer height limits read from the extruder a filament is mapped to

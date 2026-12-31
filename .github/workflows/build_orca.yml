@@ -10,6 +10,10 @@ on:
       os:
         required: true
         type: string
+      arch:
+        description: Empty for the Linux x86_64 build
+        required: false
+        type: string
 
 jobs:
   build_orca:
@@ -45,8 +49,8 @@ jobs:
       - name: Name the compiler cache leg
         shell: bash
         run: |
-          echo "CCACHE_LEG=Linux-amd64" >> "$GITHUB_ENV"
-          echo "CCACHE_ENTRY=ccache-Linux-amd64-${{ github.run_id }}-${{ github.run_attempt }}" >> "$GITHUB_ENV"
+          echo "CCACHE_LEG=${{ runner.os }}-${{ inputs.arch || 'amd64' }}" >> "$GITHUB_ENV"
+          echo "CCACHE_ENTRY=ccache-${{ runner.os }}-${{ inputs.arch || 'amd64' }}-${{ github.run_id }}-${{ github.run_attempt }}" >> "$GITHUB_ENV"
 
       - name: Compiler cache
         id: ccache
@@ -91,23 +95,16 @@ jobs:
           echo "ver_pure=$ver_pure" >> $GITHUB_ENV
 
       - name: Apt-Install Dependencies
+        if: runner.os == 'Linux'
         uses: ./.github/actions/apt-install-deps
 
         # Tests must be built at the same time as the slicer.
       - name: Build slicer and tests
+        if: runner.os == 'Linux'
         shell: bash
         run: |
           if ! ./build_linux.sh -istrlL; then
-            # Report every compile error at once, not only the first one ninja stopped on.
-            echo "::group::All compile errors"
-            cmake --build build --config Release -- -k 0 > build_errors.log 2>&1 || true
-            grep -E 'error:|FAILED:' -A4 build_errors.log | head -600 || true
-            echo "::endgroup::"
-            # Also as annotations, which the API serves without signing in: all errors in one, then the first few on their lines.
-            all=$(grep -E '^/[^:]+:[0-9]+:[0-9]+: (fatal )?error:' build_errors.log | sort -u | head -150 | sed -E "s#^${GITHUB_WORKSPACE}/##" | awk '{ gsub(/%/, "%25"); printf "%s%%0A", $0 }')
-            [ -n "$all" ] && echo "::error title=All compile errors::$all"
-            grep -E '^/[^:]+:[0-9]+:[0-9]+: (fatal )?error:' build_errors.log | sort -u | head -50 |
-              sed -E "s#^${GITHUB_WORKSPACE}/##; s#^([^:]+):([0-9]+):([0-9]+): (fatal )?error: (.*)#::error file=\1,line=\2,col=\3::\5#" || true
+            ./scripts/ci_report_compile_errors.sh build
             exit 1
           fi
           ./scripts/check_appimage_libs.sh ./build/package ./build/package/bin/orca-slicer
@@ -119,6 +116,7 @@ jobs:
         # Use tar because upload-artifacts won't always preserve directory structure
         # and doesn't preserve file permissions
       - name: Upload Test Artifact
+        if: runner.os == 'Linux'
         uses: actions/upload-artifact@v7
         with:
           name: ${{ github.sha }}-tests-linux-x86_64
@@ -128,6 +126,7 @@ jobs:
           if-no-files-found: error
 
       - name: Build system preset cache
+        if: runner.os == 'Linux'
         shell: bash
         run: |
           # Both were packed from resources/ before the caches existed, so the
@@ -146,6 +145,7 @@ jobs:
 
       # Upstream's regression suite tracks upstream main, so a fork must not fail on it.
       - name: Run external slicer regression tests
+        if: runner.os == 'Linux'
         continue-on-error: true
         timeout-minutes: 20
         shell: bash
@@ -156,10 +156,50 @@ jobs:
           python3 "$test_repo_dir/run_test.py" "${{ github.workspace }}/build/package/bin/orca-slicer"
 
       - name: Upload AppImage
+        if: runner.os == 'Linux'
         uses: actions/upload-artifact@v7
         with:
           name: OrcaSlicer_Linux_ubuntu_${{ env.ubuntu-ver }}_${{ env.ver }}
           path: "./build/OrcaSlicer_Linux_AppImage${{ env.ubuntu-ver-str }}_${{ env.ver }}.AppImage"
+
+      - name: Build slicer (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          brew install libtool pkgconf openssl@3
+          if ! ./build_release_macos.sh -s -n -x -j 3 -a ${{ inputs.arch }} -t 10.15; then
+            ./scripts/ci_report_compile_errors.sh build/${{ inputs.arch }}
+            exit 1
+          fi
+
+      - name: Pack DMG
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          app=build/${{ inputs.arch }}/OrcaSlicer/OrcaSlicer.app
+          test -f "$app"/Contents/lib/obn/libBambuSource.dylib
+          # The bundle was packed from resources/ before the caches existed.
+          ./scripts/build_preset_cache.sh -b build/${{ inputs.arch }} "$app/Contents/Resources/profiles"
+          # There is no Apple certificate, but Apple Silicon reports a bundle without a valid seal as damaged,
+          # so sign everything ad hoc: first each binary inside, then the bundle. Nothing may change in it after this.
+          find "$app" -type f -print0 | xargs -0 file --no-pad --mime-type -- | grep -v ' (for architecture ' |
+            sed -n 's|: application/x-mach-binary$||p' | tr '\n' '\0' | xargs -0 codesign --force --sign -
+          codesign --force --sign - "$app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          source scripts/retry.sh
+          source scripts/create_dmg.sh
+          mkdir dmg
+          cp -R "$app" dmg/
+          ln -s /Applications dmg/Applications
+          create_dmg "OrcaSlicer" dmg "OrcaSlicer_Mac_${{ inputs.arch }}_${{ env.ver }}.dmg"
+
+      - name: Upload DMG
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v7
+        with:
+          name: OrcaSlicer_Mac_${{ inputs.arch }}_${{ env.ver }}
+          path: OrcaSlicer_Mac_${{ inputs.arch }}_${{ env.ver }}.dmg
+          if-no-files-found: error
 
       - name: Compiler cache statistics
         if: ${{ always() && steps.ccache.outcome == 'success' }}

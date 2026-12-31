@@ -319,7 +319,7 @@ endif ()
 option(SLIC3R_BUILD_SANDBOXES   "Build development sandboxes" OFF)
 option(BUILD_TESTS       "Build unit tests" OFF)
 option(ORCA_TOOLS       "Build Orca tools" OFF)
-if (UNIX AND NOT APPLE)
+if (UNIX)
     option(ORCA_BUNDLE_OBN  "Build and bundle the Open Bamboo Networking plugin" ON)
 else ()
     set(ORCA_BUNDLE_OBN OFF)
@@ -1252,6 +1252,19 @@ if (ORCA_BUNDLE_OBN)
     set(ORCA_OBN_VERSION "${CMAKE_MATCH_1}")
     set(ORCA_OBN_GIT_TAG "v2.4.0" CACHE STRING "open-bamboo-networking git tag")
     set(ORCA_OBN_INSTALL_DIR "${CMAKE_BINARY_DIR}/obn/install")
+    set(_orca_obn_platform_args)
+    if (APPLE)
+        # OBN embeds OpenSSL statically and needs 3.x, while our deps have 1.1.1.
+        execute_process(COMMAND brew --prefix openssl@3
+            OUTPUT_VARIABLE _orca_obn_openssl OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE _orca_brew_result)
+        if (NOT _orca_brew_result EQUAL 0 OR NOT EXISTS "${_orca_obn_openssl}/lib/libssl.a")
+            message(FATAL_ERROR "The Open Bamboo Networking plugin needs OpenSSL 3: run 'brew install openssl@3 pkgconf' or pass -DORCA_BUNDLE_OBN=OFF")
+        endif ()
+        set(_orca_obn_platform_args
+            -DOPENSSL_ROOT_DIR=${_orca_obn_openssl}
+            -DCMAKE_OSX_ARCHITECTURES=${CMAKE_OSX_ARCHITECTURES}
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET})
+    endif ()
     ExternalProject_Add(orca_obn
         GIT_REPOSITORY https://github.com/ClusterM/open-bamboo-networking.git
         GIT_TAG ${ORCA_OBN_GIT_TAG}
@@ -1269,6 +1282,7 @@ if (ORCA_BUNDLE_OBN)
             -DOBN_VERSION=${ORCA_OBN_VERSION}
             -DOBN_PATCH_CLIENT_CONF=OFF
             -DOBN_RELEASE=ON
+            ${_orca_obn_platform_args}
         BUILD_ALWAYS OFF
     )
 endif ()

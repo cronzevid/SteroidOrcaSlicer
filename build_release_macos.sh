@@ -373,6 +373,11 @@ function build_slicer() {
             rm ./OrcaSlicer.app/Contents/Resources
             cp -R "$resources_path" ./OrcaSlicer.app/Contents/Resources
             relocate_python_runtime ./OrcaSlicer.app
+            # bundle the Open Bamboo Networking plugin, GUI_App installs it from Contents/lib/obn
+            if [ -d ../obn/install/plugins ]; then
+                mkdir -p ./OrcaSlicer.app/Contents/lib/obn
+                cp -L ../obn/install/plugins/*.dylib ./OrcaSlicer.app/Contents/lib/obn/
+            fi
             # delete .DS_Store file
             find ./OrcaSlicer.app/ -name '.DS_Store' -delete
 

@@ -1,6 +1,6 @@
 name: Build all
 
-# SteroidOrcaSlicer: only the Ubuntu 24.04 x86_64 AppImage and its unit tests are built.
+# SteroidOrcaSlicer: only the Ubuntu 24.04 x86_64 AppImage with its unit tests and the macOS arm64 DMG are built.
 
 on:
   push:
@@ -26,6 +26,7 @@ on:
      - ".github/workflows/*.yml"
      - ".github/actions/**"
      - 'build_linux.sh'
+     - 'build_release_macos.sh'
      - 'scripts/**'
      - 'tests/**'
 
@@ -48,6 +49,7 @@ on:
      - ".github/workflows/*.yml"
      - ".github/actions/**"
      - 'build_linux.sh'
+     - 'build_release_macos.sh'
      - 'scripts/**'
      - 'tests/**'
 
@@ -68,6 +70,14 @@ jobs:
     uses: ./.github/workflows/build_check_cache.yml
     with:
       os: ubuntu-24.04
+      build-deps-only: ${{ inputs.build-deps-only || false }}
+
+  build_macos:
+    if: ${{ !cancelled() }}
+    uses: ./.github/workflows/build_check_cache.yml
+    with:
+      os: macos-15
+      arch: arm64
       build-deps-only: ${{ inputs.build-deps-only || false }}
 
   unit_tests_linux_x86_64:
