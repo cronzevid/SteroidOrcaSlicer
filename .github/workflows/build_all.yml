@@ -5,7 +5,7 @@ name: Build all
 on:
   push:
     branches:
-     - main
+     - master
      - release/*
      - 2.5.0
      - 2.5.0-*
@@ -31,7 +31,7 @@ on:
 
   pull_request:
     branches:
-     - main
+     - master
      - release/*
      - 2.5.0
      - 2.5.2
